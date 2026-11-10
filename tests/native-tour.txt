@@ -1,0 +1,85 @@
+# Commands run inside the simulation; @ directives belong to the test harness.
+@wait 300
+@capture 01-dos-boot.png
+dir
+@wait 100
+@capture 02-original-directory.png
+cls
+type autoexec.bat
+@wait 100
+@capture 03-autoexec.png
+mem
+@wait 100
+@capture 04-memory.png
+format c:
+@wait 100
+@capture 05-format-confirm.png
+y
+@wait 100
+@capture 06-format-complete.png
+FAKEDOS
+boot linux
+@wait 100
+ls -la
+uname -a
+@wait 100
+@capture 07-linux.png
+cat /etc/passwd
+@wait 100
+@capture 08-linux-files.png
+boot c64
+10 PRINT "HELLO WORLD"
+20 PRINT "MAY THE FAKE BE WITH YOU!"
+list
+run
+@wait 100
+@capture 09-c64.png
+boot dos
+landmark
+@wait 1200
+@capture 10-landmark.png
+@key escape
+defrag
+@wait 1000
+@capture 11-defrag.png
+@key escape
+@activity snake
+@wait 300
+@key down
+@wait 300
+@capture 12-snake.png
+@key escape
+ft
+@wait 300
+@key space
+@capture 13-faketris.png
+@key escape
+fi
+@key space
+@wait 300
+@capture 14-invaders.png
+@key escape
+turbo
+@capture 15-turbo.png
+@key escape
+crash
+@capture 16-crash.png
+@key escape
+@mode windows
+@wait 100
+@capture 17-windows.png
+@fullscreen
+@wait 300
+@capture 18-windows-fullscreen.png
+@fullscreen
+@key escape
+boot atari
+@wait 100
+@capture 19-atari.png
+@key escape
+boot ql
+print "Hello from the QL"
+@wait 100
+@capture 20-ql.png
+boot dos
+exit
