@@ -284,31 +284,32 @@ fn run() -> Result<(), String> {
                     if matches!(machine.mode, Mode::Windows | Mode::Atari) =>
                 {
                     let (x, y) = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
-                    if machine.mode == Mode::Windows && y >= frame.height as i32 - 28 && x < 72 {
+                    if machine.mode == Mode::Windows && y >= frame.height as i32 - 28 && (2..56).contains(&x) {
                         desktop_menu = !desktop_menu;
                     } else if desktop_menu {
-                        if y > frame.height as i32 - 65 {
+                        if x >= 170 || y >= frame.height as i32 - 28 {
+                            desktop_menu = false;
+                        } else if y >= activities::W95_SHUTDOWN_MIN_Y {
                             machine.boot(Mode::Dos);
                             desktop_menu = false;
                         } else {
                             desktop_window = Some("Programs".into());
                             desktop_menu = false;
                         }
-                    } else if desktop_window.is_some() && x > 570 && y > 72 && y < 100 {
-                        desktop_window = None;
-                    } else if x < 144 {
-                        if y > 260 && machine.mode == Mode::Windows {
-                            machine.boot(Mode::Dos);
+                    } else if desktop_window.is_some() && {
+                        let (bx, by, bw, bh) = if machine.mode == Mode::Windows {
+                            activities::W95_CLOSE_BOX
                         } else {
-                            desktop_window = Some(
-                                if machine.mode == Mode::Windows {
-                                    "My Computer"
-                                } else {
-                                    "HARD DISK"
-                                }
-                                .into(),
-                            );
-                        }
+                            activities::GEM_CLOSE_BOX
+                        };
+                        x >= bx && x < bx + bw && y >= by && y < by + bh
+                    } {
+                        desktop_window = None;
+                    } else if machine.mode == Mode::Windows && x < 80 && y < 231 {
+                        // Three icons, 75px pitch from y=6 (renderScene); titles from the icon table.
+                        desktop_window = Some(["My Computer", "Network Neighborhood", "Recycle Bin"][(y as usize / 75).min(2)].into());
+                    } else if machine.mode == Mode::Atari && x < 144 {
+                        desktop_window = Some("HARD DISK".into());
                     }
                 }
                 _ => {}

@@ -195,3 +195,40 @@ fn complete_linux_leaf_traces_match() {
     }
     assert!(checked >= 25);
 }
+
+fn px(f: &fakedos::graphics::Frame, x: usize, y: usize) -> [u8; 3] {
+    let n = (y * f.width + x) * 4;
+    [f.pixels[n], f.pixels[n + 1], f.pixels[n + 2]]
+}
+#[test]
+#[ignore = "requires privately recovered original data"]
+fn windows95_desktop_matches_recovered_geometry() {
+    use fakedos::{activities, graphics::{Font, Frame}};
+    let font = Font::load(&reference::default_data()).unwrap();
+    let mut f = Frame::new(640, 480);
+    activities::desktop(Mode::Windows, &mut f, &font, false, None, (600, 300));
+    assert_eq!(px(&f, 500, 200), [0, 128, 128]); // palette index 6
+    assert_eq!(px(&f, 300, 465), [192, 192, 192]); // taskbar fill(0,452,640,28,7)
+    assert_eq!(px(&f, 300, 452), [255, 255, 255]); // top highlight
+    assert_eq!(px(&f, 4, 470), [192, 192, 192]); // Start button face (clear of flag16 and text)
+    assert_eq!(px(&f, 2, 456), [255, 255, 255]); // raised bevel (2,456,54,22)
+    assert_eq!(px(&f, 573, 456), [128, 128, 128]); // thinSunken clock well
+    activities::desktop(Mode::Windows, &mut f, &font, true, None, (600, 300));
+    assert_eq!(px(&f, 100, 440), [192, 192, 192]); // Start menu panel above the taskbar
+}
+#[test]
+#[ignore = "requires privately recovered original data"]
+fn gem_and_ql_render_without_panicking() {
+    use fakedos::{activities, graphics::{Font, Frame}, screen::Screen};
+    let font = Font::load(&reference::default_data()).unwrap();
+    let mut f = Frame::new(640, 400);
+    activities::desktop(Mode::Atari, &mut f, &font, false, Some("HARD DISK"), (5, 5));
+    assert_eq!(px(&f, 600, 10), [255, 255, 255]); // menu bar fill(0,0,640,19,15)
+    let mut q = Frame::new(512, 256);
+    let mut s = Screen::new(85, 25);
+    s.write("> ");
+    q.ql_screen(&font, &s, true);
+    assert_eq!(px(&q, 100, 100), [255, 255, 255]); // window #2 paper 7
+    assert_eq!(px(&q, 400, 100), [255, 0, 0]); // window #1 paper 2
+    assert_eq!(px(&q, 400, 240), [0, 0, 0]); // console paper 0
+}

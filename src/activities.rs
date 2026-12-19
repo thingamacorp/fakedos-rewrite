@@ -2,7 +2,7 @@
 use crate::{
     graphics::{Font, Frame},
     machine::{Activity, Mode},
-    screen::PALETTE,
+    screen::{Screen, PALETTE},
 };
 use std::collections::VecDeque;
 
@@ -179,6 +179,7 @@ impl Activities {
                 Key::Space => self.shots.push((self.ship + 8, 350)),
                 _ => {}
             },
+            Activity::Landmark if self.ticks < 120 => self.ticks = 120,
             Activity::Landmark
             | Activity::Crash
             | Activity::Pentagon
@@ -255,6 +256,57 @@ impl Activities {
             _ => {}
         }
     }
+    /// faketrisDrawChrome 0x10006f8e0 / DrawPlayfield 0x100070ce0 / DrawStats 0x100070370 /
+    /// DrawNext 0x100070640. Frame corners 0xc9/0xbb/0xc8/0xbc: col 30..51, rows 2..23; board cells
+    /// are two 0xdb columns from col 31, rows 3..22; side panel at col 55 (SCORE r3, LEVEL r6,
+    /// LINES r9, NEXT r12 with a 12x6 box r13..18); help text rows 20..24 in fg 8.
+    /// Piece colour mapping and the stat value columns are GUESSES.
+    fn tetris_screen(&self) -> Screen {
+        let mut s = filled(7, 0);
+        put(&mut s, 34, 1, "F A K E   T E T R I S", 14, 0);
+        put(&mut s, 30, 2, &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(20)), 7, 0);
+        for r in 3..23 {
+            put(&mut s, 30, r, "\u{2551}", 7, 0);
+            put(&mut s, 51, r, "\u{2551}", 7, 0);
+        }
+        put(&mut s, 30, 23, &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(20)), 7, 0);
+        const COLORS: [u8; 8] = [0, 3, 1, 2, 6, 4, 5, 9];
+        for y in 0..20 {
+            for x in 0..10 {
+                let c = self.blocks[y * 10 + x] as usize;
+                if c > 0 {
+                    put(&mut s, 31 + x * 2, 3 + y, "\u{2588}\u{2588}", COLORS[c.min(7)], 0);
+                }
+            }
+        }
+        for (dx, dy) in self.shape(self.rotation) {
+            let (x, y) = (self.px + dx, self.py + dy);
+            if (0..10).contains(&x) && (0..20).contains(&y) {
+                put(&mut s, 31 + x as usize * 2, 3 + y as usize, "\u{2588}\u{2588}", COLORS[(self.piece + 1).min(7)], 0);
+            }
+        }
+        put(&mut s, 55, 3, "SCORE", 7, 0);
+        put(&mut s, 55, 4, &format!("{:>6}", self.score), 15, 0);
+        put(&mut s, 55, 6, "LEVEL", 7, 0);
+        put(&mut s, 55, 9, "LINES", 7, 0);
+        put(&mut s, 55, 12, "NEXT", 7, 0);
+        put(&mut s, 55, 13, &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(10)), 7, 0);
+        for r in 14..18 {
+            put(&mut s, 55, r, "\u{2502}", 7, 0);
+            put(&mut s, 66, r, "\u{2502}", 7, 0);
+        }
+        put(&mut s, 55, 18, &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(10)), 7, 0);
+        for (r, t) in [
+            (20, "LEFT/RIGHT Move"),
+            (21, "DOWN       Soft drop"),
+            (22, "UP         Rotate"),
+            (23, "SPACE      Hard drop"),
+            (24, "P pause  Q quit"),
+        ] {
+            put(&mut s, 55, r, t, 8, 0);
+        }
+        s
+    }
     pub fn render(&self, activity: Activity, frame: &mut Frame, font: &Font) {
         let white = PALETTE[15];
         let yellow = PALETTE[14];
@@ -262,115 +314,17 @@ impl Activities {
         frame.clear(PALETTE[1]);
         match activity {
             Activity::Landmark => {
-                frame.text(
-                    font,
-                    "LANDMARK System Speed Test Version 6.00",
-                    72,
-                    16,
-                    white,
-                );
-                frame.text(
-                    font,
-                    "System Speed Test for FakeDOS '95 Computer",
-                    56,
-                    48,
-                    yellow,
-                );
-                frame.text(font, "(c) 1993 by Dr. K. Blume, Germany", 100, 72, white);
-                frame.outline(24, 112, 592, 232, white);
-                for (i, label) in [
-                    "IBM PC/XT     4.77 MHz",
-                    "IBM AT           8 MHz",
-                    "486DX           33 MHz",
-                    "Your Pentium   166 MHz",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let y = 136 + i as i32 * 44;
-                    frame.text(font, label, 40, y, white);
-                    let w = [12, 24, 100, 340][i];
-                    frame.rect(
-                        250,
-                        y,
-                        w.min((self.ticks * 3) as i32),
-                        14,
-                        if i == 3 { yellow } else { cyan },
-                    );
-                }
-                frame.text(
-                    font,
-                    "F3/F4=CPU/FPU Scale   F5/F6=Vid Scale",
-                    80,
-                    360,
-                    white,
-                );
+                // Title screen first (waits for a key in the original), then the main screen.
+                let screen = if self.ticks < 120 {
+                    landmark_title()
+                } else {
+                    landmark_main(((self.ticks - 120) as f64 / 180.0).min(1.0))
+                };
+                frame.screen(font, &screen, false, false);
             }
-            Activity::Defrag => {
-                frame.text(font, "Microsoft Defrag", 248, 16, white);
-                frame.text(font, "Defragmenting drive C:", 32, 48, yellow);
-                for i in 0..640 {
-                    let x = 32 + (i % 40) * 14;
-                    let y = 80 + (i / 40) * 15;
-                    let color = if i < (self.ticks as i32 * 2).min(640) {
-                        PALETTE[11]
-                    } else if i % 7 == 0 {
-                        PALETTE[7]
-                    } else {
-                        PALETTE[3]
-                    };
-                    frame.rect(x, y, 12, 12, color);
-                }
-                frame.text(
-                    font,
-                    &format!("{}% complete", (self.ticks * 100 / 320).min(100)),
-                    240,
-                    344,
-                    white,
-                );
-            }
-            Activity::Crash => {
-                frame.clear(PALETTE[1]);
-                frame.text(font, " Windows ", 280, 80, white);
-                for (i, s) in [
-                    "A fatal exception 0E has occurred at 0028:C0005338 in VXD VMM(01)",
-                    "+ 00004338. The current application will be terminated.",
-                    "",
-                    "* Press any key to terminate the current application.",
-                    "* Press CTRL+ALT+DEL again to restart your computer. You will",
-                    "  lose any unsaved information in all applications.",
-                    "",
-                    "Press any key to continue _",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    frame.text(font, s, 32, 128 + i as i32 * 24, white);
-                }
-            }
-            Activity::Pentagon => {
-                frame.clear([0, 0, 0]);
-                for (i, s) in [
-                    "UNITED STATES DEPARTMENT OF DEFENSE",
-                    "AUTHORIZED PERSONNEL ONLY",
-                    "",
-                    "SECURITY VIOLATION DETECTED",
-                    "ACCESS DENIED",
-                    "",
-                    "CONNECTION TERMINATED",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    frame.text(
-                        font,
-                        s,
-                        80,
-                        72 + i as i32 * 32,
-                        if i >= 3 { PALETTE[12] } else { PALETTE[10] },
-                    );
-                }
-            }
+            Activity::Defrag => frame.screen(font, &defrag(self.ticks), false, false),
+            Activity::Crash => frame.screen(font, &bluescreen(), false, false),
+            Activity::Pentagon => frame.screen(font, &pentagon(), false, false),
             Activity::Snake => {
                 frame.clear([0, 0, 0]);
                 frame.text(
@@ -386,37 +340,7 @@ impl Activities {
                 }
                 frame.rect(self.food.0 * 16, self.food.1 * 16, 12, 12, PALETTE[12]);
             }
-            Activity::Tetris => {
-                frame.clear([0, 0, 0]);
-                frame.text(font, "FAKETRIS", 288, 8, cyan);
-                frame.outline(215, 47, 162, 322, white);
-                for y in 0..20 {
-                    for x in 0..10 {
-                        let c = self.blocks[y * 10 + x];
-                        if c > 0 {
-                            frame.rect(
-                                216 + x as i32 * 16,
-                                48 + y as i32 * 16,
-                                15,
-                                15,
-                                PALETTE[c as usize + 8],
-                            );
-                        }
-                    }
-                }
-                for (dx, dy) in self.shape(self.rotation) {
-                    frame.rect(
-                        216 + (self.px + dx) * 16,
-                        48 + (self.py + dy) * 16,
-                        15,
-                        15,
-                        PALETTE[self.piece + 9],
-                    );
-                }
-                frame.text(font, &format!("Score {}", self.score), 400, 112, white);
-                frame.text(font, "Arrows: move/rotate", 400, 160, white);
-                frame.text(font, "Space: drop", 400, 184, white);
-            }
+            Activity::Tetris => frame.screen(font, &self.tetris_screen(), false, false),
             Activity::Invaders => {
                 frame.clear([0, 0, 0]);
                 frame.text(
@@ -435,88 +359,85 @@ impl Activities {
                     frame.rect(x, y, 2, 8, yellow);
                 }
             }
-            Activity::Turbo => {
-                frame.clear(PALETTE[1]);
-                frame.text(
-                    font,
-                    " File  Edit  Search  Run  Compile  Debug  Tools  Options  Help",
-                    0,
-                    0,
-                    white,
-                );
-                frame.outline(0, 16, 640, 352, cyan);
-                for (i, s) in [
-                    "program FakeDOS;",
-                    "",
-                    "uses Crt;",
-                    "",
-                    "begin",
-                    "  Writeln('May the FAKE be with you!');",
-                    "  Readln;",
-                    "end.",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    frame.text(font, s, 16, 40 + i as i32 * 16, yellow);
-                }
-                frame.rect(0, 384, 640, 16, PALETTE[7]);
-                frame.text(
-                    font,
-                    "F1 Help  F2 Save  F3 Open  Alt-F9 Compile  F9 Make  F10 Menu",
-                    0,
-                    384,
-                    PALETTE[0],
-                );
-            }
-            Activity::Setup => {
-                frame.clear(PALETTE[1]);
-                frame.text(font, "ROM PCI/ISA BIOS (2A59CF54)", 208, 16, white);
-                frame.text(font, "CMOS SETUP UTILITY", 248, 40, white);
-                frame.text(font, "AWARD SOFTWARE, INC.", 240, 64, white);
-                frame.outline(24, 96, 592, 240, white);
-                for (i, s) in [
-                    "STANDARD CMOS SETUP",
-                    "BIOS FEATURES SETUP",
-                    "CHIPSET FEATURES SETUP",
-                    "POWER MANAGEMENT SETUP",
-                    "PNP/PCI CONFIGURATION",
-                    "LOAD SETUP DEFAULTS",
-                    "SAVE & EXIT SETUP",
-                    "EXIT WITHOUT SAVING",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    frame.text(
-                        font,
-                        s,
-                        64,
-                        112 + i as i32 * 24,
-                        if i == 0 { yellow } else { white },
-                    );
-                }
-            }
+            Activity::Turbo => frame.screen(font, &turbo_ide(), false, false),
+            Activity::Setup => frame.screen(font, &bios_summary(), false, false),
             Activity::Shell => {}
         }
         if self.over {
             frame.rect(160, 180, 320, 64, PALETTE[4]);
             frame.text(font, "GAME OVER - Press Enter", 224, 204, white);
         }
-        if !matches!(
-            activity,
-            Activity::Snake | Activity::Tetris | Activity::Invaders
-        ) {
-            frame.text(
-                font,
-                "ESC: return to DOS",
-                16,
-                frame.height as i32 - 20,
-                white,
-            );
-        }
     }
 }
+
+// Windows 95 UI palette (sprites.json palette[0..16], recovered from 0x10013dc30).
+const W95: [[u8; 3]; 16] = [
+    [0, 0, 0],
+    [128, 0, 0],
+    [0, 128, 0],
+    [128, 128, 0],
+    [0, 0, 128],
+    [128, 0, 128],
+    [0, 128, 128],
+    [192, 192, 192],
+    [128, 128, 128],
+    [255, 0, 0],
+    [0, 255, 0],
+    [255, 255, 0],
+    [0, 0, 255],
+    [255, 0, 255],
+    [0, 255, 255],
+    [255, 255, 255],
+];
+
+/// W95Canvas.raised 0x10013cec0: fill 7, then 1px bevels in the order 7,7 / 0,0 / 15,15 / 8,8
+/// (outer black+white, inner grey+dark grey).
+fn w95_raised(f: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+    f.rect(x, y, w, h, W95[7]);
+    f.rect(x, y + h - 1, w, 1, W95[0]);
+    f.rect(x + w - 1, y, 1, h, W95[0]);
+    f.rect(x, y, w - 1, 1, W95[15]);
+    f.rect(x, y, 1, h - 1, W95[15]);
+    f.rect(x + 1, y + h - 2, w - 2, 1, W95[8]);
+    f.rect(x + w - 2, y + 1, 1, h - 2, W95[8]);
+}
+/// W95Canvas.thinSunken 0x10013c9f0: 8 top/left, 15 bottom/right.
+fn w95_thin_sunken(f: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+    f.rect(x, y, w, 1, W95[8]);
+    f.rect(x, y, 1, h, W95[8]);
+    f.rect(x, y + h - 1, w, 1, W95[15]);
+    f.rect(x + w - 1, y, 1, h, W95[15]);
+}
+/// W95Canvas.pressed 0x10013ccd0: fill 7, black frame, 8 inner top/left.
+fn w95_pressed(f: &mut Frame, x: i32, y: i32, w: i32, h: i32) {
+    f.rect(x, y, w, h, W95[7]);
+    f.outline(x, y, w, h, W95[0]);
+    f.rect(x + 1, y + 1, w - 2, 1, W95[8]);
+    f.rect(x + 1, y + 1, 1, h - 2, W95[8]);
+}
+
+/// (label, sprite) for the three icons built in renderScene 0x1000a2e80 / table 0x10018e2b8.
+const W95_ICONS: [(&str, &str); 3] = [
+    ("My Computer", "myComputer"),
+    ("Network Neighborhood", "network"),
+    ("Recycle Bin", "recycleBin"),
+];
+/// Top-level Start menu, startItems tables at 0x1000ae110 (sprite names from the same table).
+const W95_START: [(&str, &str); 7] = [
+    ("Programs", "startPrograms"),
+    ("Documents", "startDocuments"),
+    ("Settings", "startSettings"),
+    ("Find", "startFind"),
+    ("Help", "startHelp"),
+    ("Run...", "startRun"),
+    ("Shut Down...", "shutDown"),
+];
+
+/// Hit rectangles (x, y, w, h) shared with the frontend; derived from the drawing code above.
+pub const W95_CLOSE_BOX: (i32, i32, i32, i32) = (165 + 310 - 21, 110 + 5, 16, 14);
+pub const GEM_CLOSE_BOX: (i32, i32, i32, i32) = (164, 75, 14, 12);
+/// Shut Down row of the Start menu: last 32px row above the taskbar (y 419..451 on 640x480).
+pub const W95_SHUTDOWN_MIN_Y: i32 = 480 - 28 - 2 - 32;
 
 pub fn desktop(
     mode: Mode,
@@ -526,150 +447,494 @@ pub fn desktop(
     window: Option<&str>,
     mouse: (i32, i32),
 ) {
-    let windows = mode == Mode::Windows;
-    let ui_font = font.face(if windows { "windows" } else { "gem" });
-    let font = &ui_font;
-    let light = [192, 192, 192];
-    let dark = [64, 64, 64];
-    let black = [0, 0, 0];
-    frame.clear(if windows { [0, 128, 128] } else { [0, 160, 0] });
-    if !windows {
-        for y in (0..frame.height as i32).step_by(2) {
-            for x in ((y % 4) / 2..640).step_by(2) {
-                frame.pixel(x, y, [0, 0, 0]);
-            }
-        }
-        frame.rect(0, 0, 640, 20, light);
-        frame.text(font, " Desk   File   View   Options", 8, 2, black);
-    }
-    let icons = if windows {
-        vec!["My Computer", "Network", "Recycle Bin", "MS-DOS Prompt"]
+    if mode == Mode::Windows {
+        w95_desktop(frame, font, menu, window, mouse);
     } else {
-        vec!["FLOPPY DISK", "HARD DISK", "TRASH"]
-    };
-    for (i, label) in icons.iter().enumerate() {
-        let y = 40 + i as i32 * 80;
-        if windows {
-            let name = ["myComputer", "network", "recycleBin", "msdos16"][i];
-            frame.sprite(font, name, 26, y, if i == 3 { 2 } else { 1 });
-        } else {
-            frame.rect(26, y, 32, 26, light);
-            frame.outline(26, y, 32, 26, black);
-            frame.rect(
-                30,
-                y + 4,
-                24,
-                14,
-                if windows {
-                    [0, 0, 128]
-                } else {
-                    [255, 255, 255]
-                },
-            );
-        }
-        frame.text(
-            font,
-            label,
-            8,
-            y + 30,
-            if windows { [255, 255, 255] } else { black },
-        );
+        gem_desktop(frame, font, window, mouse);
     }
-    let bottom = frame.height as i32 - 28;
-    if windows {
-        frame.rect(0, bottom, 640, 28, light);
-        frame.outline(3, bottom + 3, 64, 23, [255, 255, 255]);
-        frame.sprite(font, "flag16", 7, bottom + 5, 1);
-        frame.text(font, "Start", 28, bottom + 6, black);
-        frame.text(font, "12:00", 588, bottom + 6, black);
+}
+
+/// W95Session.renderScene 0x1000a2e80 + drawTaskbar 0x1000a4220: 640x480 canvas, teal (index 6)
+/// background, taskbar fill(0,452,640,28,7) with a white top line (row 452, colour 15), Start
+/// button raised at (2,456,54,22) (pressed offset +1), flag16 sprite at (5,459), bold "Start"
+/// at (23,461), sunken clock well at (573,456,65,22), clock text at x=606,y=461.
+fn w95_desktop(frame: &mut Frame, font: &Font, menu: bool, window: Option<&str>, mouse: (i32, i32)) {
+    let ui = font.face("windows");
+    let font = &ui;
+    frame.clear(W95[6]);
+    for (i, (label, sprite)) in W95_ICONS.iter().enumerate() {
+        let y = i as i32 * 75 + 6;
+        frame.sprite(font, sprite, 23, y, 1);
+        // Labels are centred on x=39 and wrapped at 70px; second-line wrapping is not reproduced.
+        let width: i32 = label.chars().map(|c| if c == ' ' { 4 } else { 6 }).sum();
+        frame.text(font, label, 39 - width / 2, y + 35, W95[15]);
     }
+    if let Some(title) = window {
+        w95_window(frame, font, title);
+    }
+    let bar = 452;
+    frame.rect(0, bar, 640, 28, W95[7]);
+    frame.rect(0, bar, 640, 1, W95[15]);
+    let o = i32::from(menu);
     if menu {
-        frame.rect(3, bottom - 200, 200, 200, light);
-        frame.outline(3, bottom - 200, 200, 200, dark);
-        for (i, s) in [
-            "Programs  >",
-            "Documents >",
-            "Settings  >",
-            "Find      >",
-            "Help",
-            "Run...",
-            "Shut Down...",
-        ]
-        .iter()
-        .enumerate()
-        {
-            if windows {
-                frame.sprite(
-                    font,
-                    [
-                        "startPrograms",
-                        "startDocuments",
-                        "startSettings",
-                        "startFind",
-                        "startHelp",
-                        "startRun",
-                        "shutDown",
-                    ][i],
-                    8,
-                    bottom - 190 + i as i32 * 27,
-                    1,
-                );
+        w95_pressed(frame, 2, bar + 4, 54, 22);
+    } else {
+        w95_raised(frame, 2, bar + 4, 54, 22);
+    }
+    frame.sprite(font, "flag16", 5 + o, bar + 7 + o, 1);
+    frame.text(font, "Start", 23 + o, bar + 9 + o, W95[0]);
+    w95_thin_sunken(frame, 573, bar + 4, 65, 22);
+    let t = crate::machine::time_string();
+    frame.text(font, &t[..5], 606, bar + 9, W95[0]);
+    if menu {
+        // openStartMenu 0x10009e7e0: x=2, width 168, height = 6 + 32/normal row + 9/separator,
+        // bottom edge at y=bar+2. Items 0..6 are 32px rows, a separator precedes Shut Down.
+        let h = 6 + 7 * 32 + 9;
+        let y = bar + 2 - h;
+        w95_raised(frame, 2, y, 168, h);
+        // 21px banner strip (drawMenu fills colour 8 then 4; the "Windows 95" banner sprite built
+        // at 0x1000a7160 is not reproduced).
+        frame.rect(4, y + 2, 21, h - 4, W95[4]);
+        let mut ry = y + 3;
+        for (i, (label, sprite)) in W95_START.iter().enumerate() {
+            if i == 6 {
+                frame.rect(27, ry + 3, 139, 1, W95[8]);
+                frame.rect(27, ry + 4, 139, 1, W95[15]);
+                ry += 9;
             }
-            frame.text(font, s, 32, bottom - 188 + i as i32 * 27, black);
+            frame.sprite(font, sprite, 28, ry, 1);
+            frame.text(font, label, 68, ry + 10, W95[0]);
+            if i < 4 {
+                frame.text(font, ">", 158, ry + 10, W95[0]);
+            }
+            ry += 32;
         }
+    }
+    frame.sprite(font, "pointer", mouse.0, mouse.1, 1);
+}
+
+/// Window chrome from W95Canvas.caption (caption bar height 18, active colour 4) and sunken
+/// client area. Size 310x222 is the My Computer rect constants at 0x1000a08fb (0x136 x 0xde);
+/// the on-screen position is a GUESS (centred above the taskbar).
+fn w95_window(frame: &mut Frame, font: &Font, title: &str) {
+    let (w, h) = (310, 222);
+    let (x, y) = (165, 110);
+    w95_raised(frame, x, y, w, h);
+    frame.rect(x + 3, y + 3, w - 6, 18, W95[4]);
+    frame.sprite(font, "myComputer16", x + 5, y + 4, 1);
+    frame.text(font, title, x + 24, y + 6, W95[15]);
+    w95_raised(frame, x + w - 21, y + 5, 16, 14);
+    frame.sprite(font, "glyph_close", x + w - 17, y + 9, 1);
+    frame.text(font, "File  Edit  View  Help", x + 8, y + 26, W95[0]);
+    frame.rect(x + 4, y + 44, w - 8, h - 48, W95[15]);
+    w95_thin_sunken(frame, x + 3, y + 43, w - 6, h - 46);
+    let items = [("hardDrive", "(C:)"), ("floppy", "3\u{bd} Floppy (A:)"), ("controlPanel", "Control Panel"), ("printers", "Printers")];
+    for (i, (sprite, label)) in items.iter().enumerate() {
+        let ix = x + 20 + i as i32 * 70;
+        frame.sprite(font, sprite, ix, y + 60, 1);
+        frame.text(font, label, ix - 4, y + 96, W95[0]);
+    }
+}
+
+/// GemSession.renderScene 0x100042090: 640x400 monochrome canvas. Dither fill (0,20,640,380),
+/// menu bar fill(0,0,640,19,15) with titles from x=16, each (len+2)*8 wide, text at y=2
+/// (menus from gemMenus 0x100031f40: Desk, File, View, Options), 72x10 icon label boxes
+/// (drawIcon 0x10004fb90). Icon positions are GUESSES (GemDeskIcon table not decoded).
+fn gem_desktop(frame: &mut Frame, font: &Font, window: Option<&str>, mouse: (i32, i32)) {
+    let ui = font.face("gem");
+    let font = &ui;
+    let (white, black) = ([255, 255, 255], [0, 0, 0]);
+    frame.clear(white);
+    // The dither() primitive exists (0x100033860) but its pattern was not decoded: checkerboard is a GUESS.
+    for y in 20..400 {
+        for x in 0..640 {
+            if (x + y) % 2 == 0 {
+                frame.pixel(x, y, black);
+            }
+        }
+    }
+    frame.rect(0, 0, 640, 19, white);
+    frame.rect(0, 19, 640, 1, black);
+    let mut x = 16;
+    for title in ["Desk", "File", "View", "Options"] {
+        frame.text(font, title, x + 8, 2, black);
+        x += (title.len() as i32 + 2) * 8;
+    }
+    for (i, label) in ["FLOPPY DISK", "HARD DISK", "TRASH"].iter().enumerate() {
+        let y = 40 + i as i32 * 80;
+        frame.rect(26, y, 32, 26, white);
+        frame.outline(26, y, 32, 26, black);
+        frame.rect(8, y + 30, 72, 10, white);
+        frame.text(font, label, 8, y + 31, black);
     }
     if let Some(title) = window {
         let (x, y, w, h) = (160, 72, 440, 280);
-        frame.rect(x, y, w, h, light);
-        frame.outline(x, y, w, h, [255, 255, 255]);
-        frame.outline(x + 1, y + 1, w - 2, h - 2, dark);
-        frame.rect(
-            x + 4,
-            y + 4,
-            w - 8,
-            20,
-            if windows { [0, 0, 128] } else { black },
-        );
-        frame.text(font, title, x + 10, y + 6, [255, 255, 255]);
-        frame.rect(x + w - 24, y + 6, 16, 16, light);
-        if windows {
-            frame.sprite(font, "glyph_close", x + w - 21, y + 8, 1);
-        } else {
-            frame.text(font, "x", x + w - 20, y + 6, black);
+        frame.rect(x, y, w, h, white);
+        frame.outline(x, y, w, h, black);
+        frame.rect(x + 1, y + 1, w - 2, 18, white);
+        for ly in (y + 4..y + 16).step_by(2) {
+            frame.rect(x + 22, ly, w - 44, 1, black);
         }
-        frame.text(font, "File  Edit  View  Help", x + 8, y + 28, black);
-        frame.rect(x + 8, y + 52, w - 16, h - 64, [255, 255, 255]);
-        for (i, s) in [
-            "AUTOEXEC.BAT",
-            "CONFIG.SYS",
-            "COMMAND.COM",
-            "DOS",
-            "WINDOWS",
-            "PROGRAMME",
-            "TEMP",
-        ]
-        .iter()
-        .enumerate()
-        {
-            frame.text(font, s, x + 24, y + 64 + i as i32 * 24, black);
+        frame.rect(x + w / 2 - 40, y + 2, 80, 14, white);
+        frame.text(font, title, x + w / 2 - 36, y + 5, black);
+        frame.rect(x + 2, y + 19, w - 4, 1, black);
+        frame.outline(x + 4, y + 3, 14, 12, black); // closer box (gemArtCloser sprite not blitted)
+    }
+    for dy in 0..14 {
+        for dx in 0..=(dy / 2) {
+            frame.pixel(
+                mouse.0 + dx,
+                mouse.1 + dy,
+                if dx == 0 || dx == dy / 2 { black } else { white },
+            );
         }
     }
-    // Local software pointer; system cursor is hidden by the frontend.
-    if windows {
-        frame.sprite(font, "pointer", mouse.0, mouse.1, 1);
-    } else {
-        for dy in 0..14 {
-            for dx in 0..=(dy / 2) {
-                frame.pixel(
-                    mouse.0 + dx,
-                    mouse.1 + dy,
-                    if dx == 0 || dx == dy / 2 {
-                        black
-                    } else {
-                        [255, 255, 255]
-                    },
-                );
-            }
-        }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 80x25 text-mode screens. The original draws all of these through DOSScreen cells (1-based
+// col/row, attribute = fg | bg<<8), so they are rebuilt as Screen buffers and rendered with the
+// CP437 atlas. Addresses refer to the x86-64 slice of the original binary.
+// ---------------------------------------------------------------------------------------------
+fn put(s: &mut Screen, col: usize, row: usize, text: &str, fg: u8, bg: u8) {
+    s.at(col - 1, row - 1, text, fg, bg);
+}
+fn fill_row(s: &mut Screen, row: usize, fg: u8, bg: u8) {
+    put(s, 1, row, &" ".repeat(80), fg, bg);
+}
+fn filled(fg: u8, bg: u8) -> Screen {
+    let mut s = Screen::new(80, 25);
+    s.fg = fg;
+    s.bg = bg;
+    s.clear();
+    s
+}
+
+/// cmdLandmark title screen, 0x1000c1d90. Logo rows are the literal cstrings (CP437 0x04 =
+/// diamond) written from row 1, magenta (13); the "S y s t e m ..." captions continue rows 8/10.
+pub fn landmark_title() -> Screen {
+    let d = '\u{2666}';
+    let logo = [
+        "                    D",
+        "                  DD DD",
+        "                DDDD   DD",
+        "              DDDDDD     DD",
+        "            DDDDDDDD      DDD",
+        "          DDD  DDDDD    DDD  DD",
+        "        DDDDD    DDD  DDDDD    DD",
+        "      DDDDDDD      DDDDDDDD      DD ",
+        "       DDDDDD     DD DDDDDD     DD",
+        "         DDDD   DD     DDDD   DD    ",
+        "           DD DD         DD DD",
+        "             D             D",
+    ];
+    let mut s = filled(7, 0);
+    for (i, l) in logo.iter().enumerate() {
+        put(&mut s, 1, i + 1, &l.replace('D', &d.to_string()), 13, 0);
+    }
+    // Captions continue on the same line as logo rows 8 and 10 (written with write(), not writeln).
+    let c8 = logo[7].chars().count();
+    put(&mut s, 1 + c8, 8, "   S y s t e m  S p e e d  T e s t  ", 7, 0);
+    let c10 = logo[9].chars().count();
+    put(&mut s, 1 + c10, 10, "          V e r s i o n  6.00", 7, 0);
+    let text = [
+        (15, "         Copyright (C) 1993 Landmark Research International Corporation "),
+        (16, "                                Licensed to Herr Schibulski             "),
+        (18, "          Valid command-line switches for this program are as follows:  "),
+        (20, "                     /b  - bypass this initial screen                   "),
+        (21, "                     /nv - don't perform initial video test             "),
+        (22, "                     /q  - run in quiet mode (no sound)                 "),
+        (23, "                     /xx - run for 'xx' seconds, then exit              "),
+    ];
+    for (r, t) in text {
+        put(&mut s, 1, r, t, 7, 0);
+    }
+    put(&mut s, 1, 25, "                  Press a key or a mouse button to continue...                 ", 0, 7);
+    s
+}
+
+/// drawMainScreen, 0x1000c33a0. Fixed geometry (rows, boxes, bar glyphs 0xdb, axes) is from the
+/// binary; the numbers shown (CPU/FPU/video scores, type strings) come from timing loops in the
+/// original and are GUESSES here. `progress` (0..=1) grows the bars.
+pub fn landmark_main(progress: f64) -> Screen {
+    let mut s = filled(15, 4);
+    put(&mut s, 1, 1, " System Speed Test for FakeDOS '95 Computer                                     ", 7, 0);
+    put(&mut s, 1, 2, " (c) 1993 by Dr. K. Blume, Germany                                              ", 7, 0);
+    // Result box: cols 31..76, rows 4..10, CP437 double frame; fg 0xb/0xe chosen by a threshold
+    // compare in the original (0xe assumed), bg 0.
+    let (frame_fg, frame_bg) = (14, 0);
+    put(&mut s, 31, 4, &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(45)), frame_fg, frame_bg);
+    let inner = [
+        (5, " CPU Type : INTEL Pentium I  ", "    This computer performs like a"),
+        (6, " CPU Clock: 166 MHz", ""),
+        (7, " FPU Type : Built-in", ""),
+        (8, " Video    : VGA", "        FLOWER SYSTEMS UNLIMITED"),
+        (9, "", "  Contact us right away for more details!"),
+    ];
+    for (r, left, text) in inner {
+        put(&mut s, 1, r, &format!("{left:<30}"), 15, 4);
+        put(&mut s, 31, r, &format!("\u{2551}{text:<45}\u{2551}"), frame_fg, frame_bg);
+    }
+    put(&mut s, 1, 10, " Scale    :                   ", 15, 4);
+    put(&mut s, 31, 10, &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(45)), frame_fg, frame_bg);
+    let axis = "        0    1000  2000  3000  4000  5000  6000  7000  8000  9000  10000";
+    let rule = format!("        \u{251c}{}\u{2524}", "\u{2500}".repeat(61));
+    for (axis_row, label, score) in [(12, "   CPU :", 3400.0), (16, "   FPU :", 2100.0)] {
+        put(&mut s, 1, axis_row, axis, 15, 4);
+        put(&mut s, 1, axis_row + 1, &rule, 15, 4);
+        put(&mut s, 1, axis_row + 2, label, 15, 4);
+        let shown = score * progress;
+        let n = ((shown / 10000.0) * 60.0) as usize;
+        put(&mut s, 9, axis_row + 2, &"\u{2588}".repeat(n), 14, 4);
+        put(&mut s, 10 + n, axis_row + 2, &format!("{shown:4.0}"), 15, 4);
+    }
+    put(&mut s, 1, 20, axis, 15, 4);
+    put(&mut s, 1, 21, &rule, 15, 4);
+    put(&mut s, 1, 22, " Video :", 15, 4);
+    let n = ((900.0 * progress / 10000.0) * 60.0) as usize;
+    put(&mut s, 9, 22, &"\u{2588}".repeat(n), 14, 4);
+    fill_row(&mut s, 25, 7, 0);
+    put(&mut s, 1, 25, "          F3/F4=CPU/FPU Scale  F5/F6=Vid Scale  F9=Retest  F10=Sound  ESC=End", 7, 0);
+    s
+}
+
+/// w95Bluescreen, 0x100096400: fg15/bg1 clear, " Windows " caption (fg1 on bg7) at row 8, then the
+/// recovered message lines at rows 10,11,13,14,15,17 (rows from the table at 0x10018dda0).
+pub fn bluescreen() -> Screen {
+    let mut s = filled(15, 1);
+    put(&mut s, 36, 8, " Windows ", 1, 7);
+    let lines = [
+        (10, "  A fatal exception 0E has occurred at 0028:C0011E36 in VXD VMM(01) +"),
+        (11, "  00010E36. The current application will be terminated."),
+        (13, "  *  Press any key to terminate the current application."),
+        (14, "  *  Press CTRL+ALT+DEL again to restart your computer. You will"),
+        (15, "     lose any unsaved information in all applications."),
+        (17, "                         Press any key to continue "),
+    ];
+    for (r, t) in lines {
+        put(&mut s, 1, r, t, 15, 1);
+    }
+    s
+}
+
+/// defragRenderCell 0x1000620b0 packs, per cell state 0..=4 (default 7/9/0xfe):
+/// glyph 0xfe,0xfe,'X','r','W'; fg 7,1,15,15,15; bg 9,14,1,14,14 (read from the three movabs
+/// constants 0x577258fefe / 0xf0f0f0107 / 0xe0e010e09). The state -> meaning mapping below
+/// (0 used... 4 writing) follows the legend order at 0x100063190 and is partly a GUESS.
+const DEFRAG_CELL: [(char, u8, u8); 5] = [
+    ('\u{25a0}', 7, 9),
+    ('\u{25a0}', 1, 14),
+    ('X', 15, 1),
+    ('r', 15, 14),
+    ('W', 15, 14),
+];
+
+/// cmdDefrag screen, 0x10005fb50 and helpers. Geometry from the calls: top bar row 1 (fg15/bg0,
+/// 0x100060b10, "Esc=Stop Defrag " at 0x100148400), bottom bar row 25 (fg12/bg0, "Microsoft
+/// Defrag " at 0x100061b90), " Status " frame col 1,row 18, 39x6 (0x100060ec2), " Legend " frame
+/// col 41,row 18, 38x6 (0x1000631cb), 0x50c = 1292 clusters (0x10005fc03). Map layout
+/// (columns/rows) and progress pacing are GUESSES.
+pub fn defrag(ticks: u64) -> Screen {
+    let mut s = filled(7, 0);
+    fill_row(&mut s, 1, 15, 0);
+    put(&mut s, 1, 1, " Optimize", 15, 0);
+    put(&mut s, 64, 1, "Esc=Stop Defrag ", 15, 0);
+    let total = 1292u64;
+    let done = (ticks * 6).min(total);
+    for i in 0..(78 * 15) as u64 {
+        let (x, y) = (2 + (i % 78) as usize, 3 + (i / 78) as usize);
+        let state = if i * total / (78 * 15) < done {
+            0
+        } else if i % 11 == 0 {
+            3
+        } else {
+            1
+        };
+        let (g, fg, bg) = DEFRAG_CELL[state];
+        put(&mut s, x, y, &g.to_string(), fg, bg);
+    }
+    frame(&mut s, 1, 18, 39, 6, " Status ");
+    let pct = (done * 100 / total) as usize;
+    let secs = ticks / 60;
+    put(&mut s, 3, 19, &format!("Cluster {done}"), 7, 0);
+    put(&mut s, 3, 20, &format!("{}{}", "\u{2588}".repeat(pct * 30 / 100), "\u{2591}".repeat(30 - pct * 30 / 100)), 7, 0);
+    put(&mut s, 3, 21, &format!("{pct}%"), 7, 0);
+    put(&mut s, 3, 22, &format!("Elapsed Time: {}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60), 7, 0);
+    put(&mut s, 3, 23, "Full Optimization", 7, 0);
+    frame(&mut s, 41, 18, 38, 6, " Legend ");
+    let legend = [
+        (19, 1, " - Used"),
+        (20, 0, " - Unused"),
+        (21, 3, " - Reading"),
+        (22, 4, " - Writing"),
+        (19, 2, " - Bad"),
+        (20, 2, " - Unmovable"),
+    ];
+    for (i, (r, st, t)) in legend.iter().enumerate() {
+        let col = if i < 4 { 43 } else { 62 };
+        let (g, fg, bg) = DEFRAG_CELL[*st];
+        put(&mut s, col, *r, &g.to_string(), fg, bg);
+        put(&mut s, col + 1, *r, t, 7, 0);
+    }
+    put(&mut s, 43, 23, "Drive C:    1 block = 1 cluster", 7, 0);
+    fill_row(&mut s, 25, 12, 0);
+    put(&mut s, 1, 25, " Microsoft Defrag ", 12, 0);
+    s
+}
+
+fn frame(s: &mut Screen, col: usize, row: usize, w: usize, h: usize, title: &str) {
+    put(s, col, row, &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(w - 2)), 7, 0);
+    for r in 1..h - 1 {
+        put(s, col, row + r, &format!("\u{2502}{}\u{2502}", " ".repeat(w - 2)), 7, 0);
+    }
+    put(s, col, row + h - 1, &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(w - 2)), 7, 0);
+    put(s, col + (w - title.chars().count()) / 2, row, title, 15, 0);
+}
+
+/// cmdPentagon after the password prompt (0x1000c1970): black screen, lines written with
+/// writeln. "ACCESS DENIED" replaces the invented DoD banner; the earlier banner text had no
+/// support in the binary (strings: "Initializing modem.....", "ATDT 0,0015552318374",
+/// "Wait while initializing logon procedure.......", "Connect to US headquarters",
+/// "Enter password: ", "Access denied" + "NO CARRIER" pattern at 0x1000c1cb4/0x1000c1cdd).
+pub fn pentagon() -> Screen {
+    let mut s = filled(7, 0);
+    for (i, t) in [
+        "Initializing modem.....",
+        "ATDT 0,0015552318374",
+        "Wait while initializing logon procedure.......",
+        "Connect to US headquarters",
+        "Enter password: ",
+        "Access denied",
+        "NO CARRIER",
+    ]
+    .iter()
+    .enumerate()
+    {
+        put(&mut s, 1, i + 1, t, 7, 0);
+    }
+    s
+}
+
+/// BIOS POST summary table (runBiosPost / bootDOSOnce, cstrings at 0x10014c150..). The original has
+/// no "CMOS SETUP UTILITY" menu at all (no such strings; `SETUP` is not a dispatch command, only a
+/// config-file comment mentions it), so the previous invented menu was removed and DEL shows this
+/// summary instead. What DEL really does in the original is UNVERIFIED.
+pub fn bios_summary() -> Screen {
+    let mut s = filled(7, 0);
+    put(&mut s, 1, 1, "  AWARD Modular BIOS v4.50PG", 7, 0);
+    put(&mut s, 1, 2, "  Copyright (C) 1994-95, Award Software, Inc.", 7, 0);
+    let rows = [
+        " CPU-Type      : Pentium                   Base Memory   :      640 K ",
+        " Co-Processor  : Installed                 Ext. Memory   :    31744 K ",
+        " CPU Clock     : 166 Mhz                   Cache Memory  :      256 K ",
+        " Diskette Drive A : 1.44 MB, 3,5in.        Display Type      :  EGA/VGA",
+        " Diskette Drive B : None                    Serial Port(s)    :  3F8 2F8",
+        " Pri. Master Disk : User Type,  730 MB      Parallel Port(s)  :  3BC    ",
+        " Sec. Master Disk : User Type, 2111 MB                                  ",
+        " Pri. Slave Disk  : User Type, 1277 MB                                  ",
+        " Sec. Slave Disk  : None                                                ",
+        "Pipelined Burst Cache SRAM",
+    ];
+    for (i, r) in rows.iter().enumerate() {
+        put(&mut s, 1, 5 + i, r, 7, 0);
+    }
+    put(&mut s, 1, 24, "Press DEL to enter SETUP", 7, 0);
+    put(&mut s, 1, 25, "11/20/95-TRITON-PI-5XTP4-00", 7, 0);
+    s
+}
+
+/// Turbo Pascal IDE, tpDrawIDE 0x10007c430 / tpDrawMenuBar 0x1000848f0 / tpDrawEditTitleBar
+/// 0x100084aa0 / tpDrawStatusBar 0x100083c60. Evidence: row 1 fillRow fg0/bg7 menu bar with menu
+/// text via tpPutText(col 2.., fg0, bg7) and hot-letters in fg4; rows 2..24 edit window
+/// fg7/bg1 (fillRow(2,7,1)); title "FDOS.PAS" / "NONAME00" in the frame; row 25 status bar
+/// fg0/bg7 with fg4 hot keys; welcome string at 0x100148d10. Menu item names, frame glyph
+/// placement and the source listing are GUESSES (not decoded).
+pub fn turbo_ide() -> Screen {
+    let mut s = filled(7, 1);
+    fill_row(&mut s, 1, 0, 7);
+    let mut col = 2;
+    for name in ["File", "Edit", "Search", "Run", "Compile", "Debug", "Tools", "Options", "Window", "Help"] {
+        let mut chars = name.chars();
+        let first = chars.next().unwrap().to_string();
+        put(&mut s, col, 1, &first, 4, 7);
+        put(&mut s, col + 1, 1, chars.as_str(), 0, 7);
+        col += name.len() + 2;
+    }
+    let (w, h) = (80usize, 23usize);
+    put(&mut s, 1, 2, &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(w - 2)), 7, 1);
+    for r in 1..h - 1 {
+        put(&mut s, 1, 2 + r, &format!("\u{2551}{}\u{2551}", " ".repeat(w - 2)), 7, 1);
+    }
+    put(&mut s, 1, 2 + h - 1, &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(w - 2)), 7, 1);
+    put(&mut s, 33, 2, " FDOS.PAS ", 15, 1);
+    put(&mut s, 1, 3, "\u{2551}", 7, 1);
+    for (i, l) in [
+        "program FakeDOS;",
+        "",
+        "uses Crt;",
+        "",
+        "begin",
+        "  Writeln('May the FAKE be with you!');",
+        "  Readln;",
+        "end.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        put(&mut s, 3, 4 + i, l, 14, 1);
+    }
+    put(&mut s, 3, 23, "Welcome to Turbo Pascal.  Press F10 to activate the menus.", 7, 1);
+    fill_row(&mut s, 25, 0, 7);
+    put(&mut s, 2, 25, "F1", 4, 7);
+    put(&mut s, 5, 25, "Help", 0, 7);
+    put(&mut s, 11, 25, "F2", 4, 7);
+    put(&mut s, 14, 25, "Save", 0, 7);
+    put(&mut s, 20, 25, "F3", 4, 7);
+    put(&mut s, 23, 25, "Open", 0, 7);
+    put(&mut s, 29, 25, "Alt-F9", 4, 7);
+    put(&mut s, 36, 25, "Compile", 0, 7);
+    put(&mut s, 45, 25, "F9", 4, 7);
+    put(&mut s, 48, 25, "Make", 0, 7);
+    put(&mut s, 55, 25, "F10", 4, 7);
+    put(&mut s, 59, 25, "Menu", 0, 7);
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn row(s: &Screen, r: usize) -> String {
+        s.cells[(r - 1) * s.cols..r * s.cols].iter().map(|c| c.ch).collect()
+    }
+    #[test]
+    fn landmark_title_rows_match_binary_order() {
+        let s = landmark_title();
+        assert!(row(&s, 8).contains("S y s t e m  S p e e d  T e s t"));
+        assert!(row(&s, 10).contains("V e r s i o n  6.00"));
+        assert!(row(&s, 15).contains("Copyright (C) 1993 Landmark Research International Corporation"));
+        assert!(row(&s, 25).trim().starts_with("Press a key or a mouse button"));
+        assert_eq!((s.cells[24 * 80 + 20].fg, s.cells[24 * 80 + 20].bg), (0, 7));
+    }
+    #[test]
+    fn landmark_main_matches_fixed_geometry() {
+        let s = landmark_main(1.0);
+        assert!(row(&s, 1).starts_with(" System Speed Test for FakeDOS '95 Computer"));
+        assert_eq!(s.cells[3 * 80 + 30].ch, '\u{2554}');
+        assert!(row(&s, 20).contains("10000"));
+        assert!(row(&s, 25).contains("F3/F4=CPU/FPU Scale"));
+        assert_eq!(s.cells[0].bg, 0);
+        assert_eq!(s.cells[5 * 80].bg, 4);
+    }
+    #[test]
+    fn bluescreen_uses_recovered_text() {
+        let s = bluescreen();
+        assert!(row(&s, 10).contains("0028:C0011E36 in VXD VMM(01) +"));
+        assert!(row(&s, 11).contains("00010E36."));
+        assert_eq!(s.cells[0].bg, 1);
+    }
+    #[test]
+    fn pentagon_ends_with_original_lines() {
+        let s = pentagon();
+        assert_eq!(row(&s, 2).trim(), "ATDT 0,0015552318374");
     }
 }

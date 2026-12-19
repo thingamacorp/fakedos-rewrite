@@ -320,29 +320,50 @@ impl Frame {
             .write_image_data(&self.pixels)
             .map_err(|e| e.to_string())
     }
+    /// QLSession windows, constructor 0x10007a7b0 (x,y,w,h on the 512x256 canvas) and colours set in
+    /// startSuperBasic 0x100074370 (paper,ink): ch0 console (0,206,512,50) 0/4, ch1 (256,0,256,202)
+    /// 2/7, ch2 (0,0,256,202) 7/2; ch1/ch2 have a 1px border of colour 7. QL colour numbers:
+    /// 0 black,1 blue,2 red,3 magenta,4 green,5 cyan,6 yellow,7 white. Which window is #1 vs #2 and
+    /// the border colour per window are GUESSES. Our Screen holds a single text grid, so the console
+    /// shows its most recent five 85-column lines (the real console is 5 rows high).
     pub fn ql_screen(&mut self, font: &Font, screen: &Screen, blink: bool) {
-        self.clear([0, 0, 0]);
-        for y in 0..screen.rows {
-            for x in 0..screen.cols {
+        const QL: [[u8; 3]; 8] = [
+            [0, 0, 0],
+            [0, 0, 255],
+            [255, 0, 0],
+            [255, 0, 255],
+            [0, 255, 0],
+            [0, 255, 255],
+            [255, 255, 0],
+            [255, 255, 255],
+        ];
+        self.clear(QL[0]);
+        self.rect(256, 0, 256, 202, QL[2]);
+        self.outline(256, 0, 256, 202, QL[7]);
+        self.rect(0, 0, 256, 202, QL[7]);
+        let last = screen.y.min(screen.rows - 1);
+        let first = (last + 1).saturating_sub(5);
+        for (line, y) in (first..=last).enumerate() {
+            for x in 0..screen.cols.min(85) {
                 self.art_glyph(
                     font,
                     "ql",
                     screen.cells[y * screen.cols + x].ch,
                     x as i32 * 6,
-                    y as i32 * 10,
+                    206 + line as i32 * 10,
                     1,
                     1,
-                    [255, 255, 255],
+                    QL[4],
                 );
             }
         }
         if blink && screen.cursor {
             self.rect(
                 screen.x as i32 * 6,
-                screen.y as i32 * 10,
+                206 + (last - first) as i32 * 10,
                 6,
                 10,
-                [255, 255, 255],
+                QL[4],
             );
         }
     }
