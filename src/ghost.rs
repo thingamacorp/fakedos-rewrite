@@ -40,8 +40,8 @@ pub const DEFAULT_LEVEL: usize = 2;
 /// Static case deck copied at 0x10000f456 (object at 0x100180760): cases 1...30 without
 /// the two no-op cases 23 and 28.
 pub const DECK: [u32; 28] = [
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26,
-    27, 29, 30,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 27,
+    29, 30,
 ];
 
 /// Guests in the order of the `runGuest` jump table (0x100010bc4).
@@ -56,7 +56,13 @@ pub enum Guest {
     Ql,
 }
 impl Guest {
-    pub const ALL: [Guest; 5] = [Guest::Linux, Guest::Win95, Guest::C64, Guest::Atari, Guest::Ql];
+    pub const ALL: [Guest; 5] = [
+        Guest::Linux,
+        Guest::Win95,
+        Guest::C64,
+        Guest::Atari,
+        Guest::Ql,
+    ];
     /// What runGuest types first (0x1000108cf, 0x100010b1d, 0x100010a05, 0x100010a90, 0x10001095a).
     pub fn typed(self) -> &'static str {
         match self {
@@ -209,7 +215,10 @@ impl<R: RandomSource> Ghost<R> {
     pub fn start(&mut self, commands: &[GhostCommand]) {
         let case = self.deck.next(&mut self.random);
         self.case = case;
-        match commands.iter().find(|c| c.case == case && !c.text.is_empty()) {
+        match commands
+            .iter()
+            .find(|c| c.case == case && !c.text.is_empty())
+        {
             Some(c) => {
                 // randomElement() over the variants (0x1000112f4); uniform, bit stream unreproducible.
                 self.command = if c.variants.is_empty() {
@@ -394,12 +403,13 @@ mod tests {
         let mut g = ghost(&[]);
         g.explicit("dir");
         assert!(g.events.iter().all(|e| !matches!(e, Keystroke::Backspace)));
-        assert!(g
-            .events
-            .iter()
-            .filter(|e| matches!(e, Keystroke::Wait(100)))
-            .count()
-            == 3);
+        assert!(
+            g.events
+                .iter()
+                .filter(|e| matches!(e, Keystroke::Wait(100)))
+                .count()
+                == 3
+        );
     }
 
     #[test]
@@ -415,7 +425,10 @@ mod tests {
     #[test]
     fn command_count_scales_table_and_has_floor_of_two() {
         // u = 0 -> factor 0.75; mix level 4 (2 commands) is raised to the floor of 2.
-        assert_eq!(command_count(2, false, &mut FixedRandom(VecDeque::new())), 5);
+        assert_eq!(
+            command_count(2, false, &mut FixedRandom(VecDeque::new())),
+            5
+        );
         assert_eq!(command_count(0, true, &mut FixedRandom([0].into())), 15);
         assert_eq!(command_count(4, true, &mut FixedRandom([0].into())), 2);
     }

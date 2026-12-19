@@ -2,17 +2,20 @@
 import json
 import struct
 from recover_text import Trace,ROOT
+from pathlib import Path
 from unicorn.x86_const import UC_X86_REG_RAX,UC_X86_REG_RDX,UC_X86_REG_RDI,UC_X86_REG_RSI,UC_X86_REG_RCX,UC_X86_REG_R8,UC_X86_REG_R9,UC_X86_REG_RIP,UC_X86_REG_RSP,UC_X86_REG_R13
 
 
 class UnixTrace(Trace):
-    def __init__(self,command,args="",follow=False):
-        super().__init__();self.command=command;self.args=args;self.follow=follow;self.comparisons=[];self.unresolved=None
+    def __init__(self,command,args="",follow=False,address=0x100088db0):
+        super().__init__();self.command=command;self.args=args;self.follow=follow;self.address=address;self.comparisons=[];self.unresolved=None
         a,b=self.encode(command);c,d=self.encode(args)
         for r,v in [(UC_X86_REG_RDI,a),(UC_X86_REG_RSI,b),(UC_X86_REG_RDX,c),(UC_X86_REG_RCX,d),(UC_X86_REG_R8,0x200006000),(UC_X86_REG_R9,0x200007000)]:self.uc.reg_write(r,v)
         self.uc.mem_write(0x200006000,struct.pack("<QQ",*self.encode("/root")))
         self.store(self.reg(UC_X86_REG_RSP)+8,0x200008000)
         import re
+        import os
+        self.output = Path(os.environ.get("FAKEDOS_UNIX_OUT") or ROOT/"research/local/recovered")
         assembly=(ROOT/"research/local/fakedos-disassembly.txt").read_text()
         for line in assembly.splitlines():
             if "literal pool symbol address: __swiftEmptyArrayStorage" in line:
@@ -78,7 +81,7 @@ class UnixTrace(Trace):
         except RuntimeError as e:self.unresolved=str(e);uc.emu_stop()
     def trace(self):
         self.store(self.reg(UC_X86_REG_RSP),0x200fff000)
-        try:self.uc.emu_start(0x100088db0,0x200fff000,count=100000)
+        try:self.uc.emu_start(self.address,0x200fff000,count=100000)
         except Exception as error:self.unresolved=f"Trace stopped at {self.reg(UC_X86_REG_RIP):x}: {error}"
         if self.reg(UC_X86_REG_RIP)!=0x200fff000 and self.unresolved is None:self.unresolved="Instruction budget exhausted"
         return {"command":self.command,"args":self.args,"events":self.events,"unresolved":self.unresolved}
@@ -93,7 +96,8 @@ def main():
     for command,args in [("df","-h"),("free","-h"),("uname","-a"),("ip","addr"),("ip","route"),("systemctl","status"),("systemctl","list-units"),("ps","aux"),("ss","-tuln"),("apt","update"),("apt","upgrade")]:
         rows.append(UnixTrace(command,args,follow=True).trace())
     output={"commands":commands,"probe":result,"responses":rows}
-    (ROOT/"research/local/recovered/unix-dispatch.json").write_text(json.dumps(output,indent=2))
+    probe.output.mkdir(parents=True,exist_ok=True)
+    (probe.output/"unix-dispatch.json").write_text(json.dumps(output,indent=2))
     print("Commands:",commands)
     for r in rows:print(r["command"],len(r["events"]),r["unresolved"] or "complete leaf trace")
 

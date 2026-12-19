@@ -27,6 +27,8 @@ uname -a
 cat /etc/passwd
 @wait 100
 @capture 08-linux-files.png
+shutdown
+@wait 900
 boot c64
 10 PRINT "HELLO WORLD"
 20 PRINT "MAY THE FAKE BE WITH YOU!"

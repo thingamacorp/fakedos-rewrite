@@ -42,6 +42,7 @@ pub enum Action {
     Sound(String),
     Tone(f32, u64),
     SetActivity(Activity),
+    Quit,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
@@ -88,14 +89,9 @@ pub struct Machine {
 
 impl Machine {
     pub fn new(reference: Reference, fs: Filesystem) -> Self {
-        let unix_files = BTreeMap::from([
-            ("/etc/hostname".into(),"srv-01\n".into()),
-            ("/etc/os-release".into(),"PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nVERSION=\"12 (bookworm)\"\nID=debian\nHOME_URL=\"https://www.debian.org/\"".into()),
-            ("/etc/passwd".into(),"root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin".into()),
-            ("/etc/hosts".into(),"127.0.0.1 localhost\n127.0.1.1 srv-01\n::1 localhost ip6-localhost ip6-loopback".into()),
-            ("/root/.bashrc".into(),"# ~/.bashrc: executed by bash(1) for non-login shells.\nexport LS_OPTIONS='--color=auto'\nalias ll='ls -l'\nalias la='ls -A'".into()),
-            ("/proc/cpuinfo".into(),"processor : 0\nvendor_id : GenuineIntel\nmodel name : QEMU Virtual CPU version 2.5+\ncpu MHz : 2400.000\ncache size : 16384 KB".into()),
-        ]);
+        // Do not invent Linux file contents here. set_unix_fs installs the
+        // recovered [String:[UnixFile]] data before Linux commands are used.
+        let unix_files = BTreeMap::new();
         Self {
             toggles: BTreeMap::from([
                 ("BREAK".into(), true),
@@ -123,6 +119,15 @@ impl Machine {
             input_ready: false,
             unix_fs: crate::unixfs::UnixFs::default(),
         }
+    }
+    fn unix_entry(&self, path: &str) -> Option<&crate::unixfs::UnixEntry> {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = if parent.is_empty() { "/" } else { parent };
+        self.unix_fs
+            .directories
+            .get(parent)?
+            .iter()
+            .find(|e| e.name == name)
     }
     pub fn set_unix_fs(&mut self, fs: crate::unixfs::UnixFs) {
         self.unix_files.clear();
@@ -392,6 +397,23 @@ impl Machine {
             self.confirm(pending, line);
             return;
         }
+        if self.mode == Mode::Linux {
+            // unixShell records the trimmed input before splitting it into the
+            // command and args passed at 0x100086ff2.
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && self.history.last().map(String::as_str) != Some(trimmed) {
+                // unixShell 0x100086dd0 compares against the last history entry
+                // and does not append a duplicate consecutive command.
+                self.history.push(trimmed.to_owned());
+            }
+            let split = trimmed.find(char::is_whitespace);
+            let (command, args) = match split {
+                Some(i) => (&trimmed[..i], trimmed[i..].trim_start()),
+                None => (trimmed, ""),
+            };
+            self.unix_execute(command, args);
+            return;
+        }
         let words = tokenize(line);
         if words.is_empty() {
             return;
@@ -429,7 +451,7 @@ impl Machine {
                 _ => {}
             }
         }
-        if cmd == "EXIT" {
+        if cmd == "EXIT" && self.mode != Mode::Linux {
             if self.mode == Mode::Dos {
                 self.exited = true;
             } else {
@@ -437,7 +459,7 @@ impl Machine {
             }
             return;
         }
-        if cmd == "BOOT" {
+        if cmd == "BOOT" && self.mode != Mode::Linux {
             match arg.to_uppercase().as_str() {
                 "" | "DOS" => self.boot(Mode::Dos),
                 "LINUX" | "UNIX" => self.boot(Mode::Linux),
@@ -449,10 +471,6 @@ impl Machine {
             return;
         }
         match self.mode {
-            Mode::Linux => {
-                self.unix_command(&cmd, args);
-                return;
-            }
             Mode::C64 => {
                 self.basic_command(line);
                 return;
@@ -463,14 +481,13 @@ impl Machine {
             }
             _ => {}
         }
-        let cmd = cmd
-            .strip_suffix(".EXE")
-            .or_else(|| cmd.strip_suffix(".COM"))
-            .unwrap_or(&cmd)
-            .to_owned();
         match cmd.as_str() {
             "CLS" => self.queue.push_back(Action::Clear),
-            "VER" => self.version(),
+            "VER" => {
+                // Inlined VER branch at 0x1000b5242 starts with a blank line.
+                self.line("");
+                self.version();
+            }
             "HELP" => {
                 self.line("For more information on a specific command, type HELP command-name");
                 for (c, d) in self.reference.help.clone() {
@@ -510,10 +527,10 @@ impl Machine {
             "TREE" => {
                 self.line(format!("Directory PATH listing for Volume {}", self.volume));
                 self.line(format!("Volume Serial Number is {}", self.serial));
-                let dirs = self.fs.directories.keys().cloned().collect::<Vec<_>>();
-                for d in dirs {
-                    self.line(d);
-                }
+                self.line("C:\\");
+                let children = self.fs.children.get("C:\\").cloned().unwrap_or_default();
+                self.draw_tree("C:\\", &children, "");
+                self.line("");
             }
             "COPY" | "MOVE" | "REN" | "RENAME" => {
                 if args.len() < 2 {
@@ -556,14 +573,6 @@ impl Machine {
                     }
                 }
             }
-            "MKDIR" | "MD" => {
-                let p = vfs::normalize(&self.cwd, &arg);
-                if arg.is_empty() {
-                    self.line("Required parameter missing");
-                } else if !self.fs.mkdir(&p) {
-                    self.line(format!("Access denied - {arg}"));
-                }
-            }
             "FORMAT" => {
                 if arg.is_empty() {
                     self.line("Required parameter missing");
@@ -576,17 +585,38 @@ impl Machine {
                     self.pending = Some(Pending::Format(drive));
                 }
             }
-            "ECHO" => self.line(arg),
-            "PATH" => self.line("PATH=C:\\WINDOWS;C:\\WINDOWS\\COMMAND;C:\\DOS"),
-            "SET" => {
-                for s in [
-                    "COMSPEC=C:\\COMMAND.COM",
-                    "TEMP=C:\\WINDOWS\\TEMP",
-                    "TMP=C:\\WINDOWS\\TEMP",
-                    "BLASTER=A220 I7 D1 T4",
-                ] {
-                    self.line(s);
+            "ECHO" => {
+                // cmdEcho (0x1000b7470) joins parameters with spaces and always
+                // finishes with a blank line; with none it reports echo state.
+                if args.is_empty() {
+                    self.line("ECHO is on");
+                } else {
+                    self.line(args.join(" "));
                 }
+                self.line("");
+            }
+            "PATH" => {
+                self.line("PATH=C:\\WINDOWS;C:\\WINDOWS\\COMMAND;C:\\DOS");
+                self.line("");
+            }
+            "SET" => {
+                if args.is_empty() {
+                    // cmdSet (0x1000b7540) uses the Swift strings at
+                    // literal-target + 32, in this exact order.
+                    for s in [
+                        "COMSPEC=C:\\COMMAND.COM",
+                        "PATH=C:\\WINDOWS;C:\\WINDOWS\\COMMAND;C:\\DOS",
+                        "PROMPT=$p$g",
+                        "TEMP=C:\\WINDOWS\\TEMP",
+                        "TMP=C:\\WINDOWS\\TEMP",
+                        "BLASTER=A220 I7 D1 T4",
+                    ] {
+                        self.line(s);
+                    }
+                }
+                // cmdSet returns immediately after the final blank line when
+                // parameters are present; it does not echo them.
+                self.line("");
             }
             "DATE" | "TIME" => {
                 self.line(format!(
@@ -626,7 +656,7 @@ impl Machine {
                 ));
                 self.line("");
             }
-            "AUTO" | "AUTORUN" => {
+            "AUTORUN" => {
                 self.ghost = !self.ghost;
                 self.line(format!(
                     "Autorun is {}",
@@ -646,7 +676,6 @@ impl Machine {
                 self.line("Not ready reading drive A");
                 self.pending = Some(Pending::DriveA);
             }
-            "C:" => {}
             "LM" | "LANDMARK" => self
                 .queue
                 .push_back(Action::SetActivity(Activity::Landmark)),
@@ -657,7 +686,7 @@ impl Machine {
                 self.line(format!("    Sound       : {}", self.sound));
                 self.line("  May the FAKE be with you!");
             }
-            "DEFRAG" => self.queue.push_back(Action::SetActivity(Activity::Defrag)),
+            "DEFRAG" | "DEFRAG.EXE" => self.queue.push_back(Action::SetActivity(Activity::Defrag)),
             "CRASH" => self.queue.push_back(Action::SetActivity(Activity::Crash)),
             "PENTAGON" => {
                 self.line("Initializing modem.....");
@@ -671,15 +700,17 @@ impl Machine {
                 self.line("Connect to US headquarters");
                 self.pending = Some(Pending::Password);
             }
-            "WIN" | "WIN95" => self.boot(Mode::Windows),
-            "ATA" => self.boot(Mode::Atari),
-            "QL" => self.boot(Mode::Ql),
-            "SNAKE" => self.queue.push_back(Action::SetActivity(Activity::Snake)),
-            "FI" | "INVADERS" | "FAKEINV" => self
+            "ATA" | "ATA.EXE" => self.boot(Mode::Atari),
+            "QL" | "QL.EXE" => self.boot(Mode::Ql),
+            "FI" | "FI.EXE" | "FAKEINV" => self
                 .queue
                 .push_back(Action::SetActivity(Activity::Invaders)),
-            "FT" | "FAKETRIS" => self.queue.push_back(Action::SetActivity(Activity::Tetris)),
-            "TURBO" | "TP" | "TPC" => self.queue.push_back(Action::SetActivity(Activity::Turbo)),
+            "FT" | "FT.EXE" | "FAKETRIS" => {
+                self.queue.push_back(Action::SetActivity(Activity::Tetris))
+            }
+            "TURBO" | "TURBO.EXE" | "TP" | "TPC" => {
+                self.queue.push_back(Action::SetActivity(Activity::Turbo))
+            }
             "SETUP" => self.queue.push_back(Action::SetActivity(Activity::Setup)),
             "PRINT" => {
                 self.line("Resident part of PRINT is loaded");
@@ -707,6 +738,30 @@ impl Machine {
                 }
                 _ => {}
             }
+        }
+    }
+    /// drawTree (0x1000bbcb0): recursively walk the recovered child arrays.
+    /// The original uses CP437 bytes converted to À/Ã/Ä/³ and waits 50 ms
+    /// after each emitted entry.
+    fn draw_tree(&mut self, path: &str, children: &[String], prefix: &str) {
+        for (index, name) in children.iter().enumerate() {
+            let last = index + 1 == children.len();
+            let connector = if last { "À" } else { "Ã" };
+            self.line(format!("{prefix}{connector}ÄÄÄ{name}"));
+            self.delay(50);
+            let child_path = if path == "C:\\" {
+                format!("{path}{name}")
+            } else {
+                format!("{path}\\{name}")
+            };
+            let grandchildren = self
+                .fs
+                .children
+                .get(&child_path)
+                .cloned()
+                .unwrap_or_default();
+            let next_prefix = format!("{prefix}{}", if last { "    " } else { "³   " });
+            self.draw_tree(&child_path, &grandchildren, &next_prefix);
         }
     }
     fn dir(&mut self, arg: &str) {
@@ -786,12 +841,22 @@ impl Machine {
         }
     }
     fn unix_path(&self, arg: &str) -> String {
+        // resolveUnixPath 0x100093810: an absolute path is returned unchanged;
+        // ".." deletes the last component; "." and "./" append to the base;
+        // other relative paths append and are normalized by normalizePath.
+        let arg = arg.trim();
         let full = if arg.starts_with('/') {
             arg.to_owned()
         } else if arg == "~" || arg.is_empty() {
             "/root".into()
+        } else if arg == ".." {
+            let mut parts: Vec<&str> = self.unix_cwd.split('/').filter(|p| !p.is_empty()).collect();
+            parts.pop();
+            format!("/{}", parts.join("/"))
+        } else if arg == "." || arg == "./" {
+            self.unix_cwd.clone()
         } else {
-            format!("{}/{}", self.unix_cwd, arg)
+            format!("{}/{}", self.unix_cwd.trim_end_matches('/'), arg)
         };
         let mut parts = Vec::new();
         for p in full.split('/') {
@@ -805,8 +870,96 @@ impl Machine {
         }
         format!("/{}", parts.join("/"))
     }
-    fn unix_command(&mut self, cmd: &str, args: &[String]) {
-        let arg = args.join(" ");
+    fn boot_after_queue(&mut self, mode: Mode) {
+        let pending = std::mem::take(&mut self.queue);
+        self.boot(mode);
+        let booted = std::mem::replace(&mut self.queue, pending);
+        self.queue.extend(booted);
+    }
+    // unixRebootSequence 0x1000870b0
+    fn unix_reboot_sequence(&mut self, halt: bool) {
+        self.line("");
+        self.line(format!(
+            "Broadcast message from root@srv-01 (pts/0) ({}):",
+            unix_date_string(false)
+        ));
+        self.line("");
+        self.line(if halt {
+            "The system is going down for halt NOW!"
+        } else {
+            "The system is going down for reboot NOW!"
+        });
+        self.delay(0x4b0);
+        self.line("");
+        let last = if halt { "Halt." } else { "Reboot." };
+        let jobs: [(&str, &str); 15] = [
+            ("Stopped", "Cron daemon."),
+            ("Stopped", "OpenBSD Secure Shell server."),
+            ("Stopped", "User Login Management."),
+            ("Stopped", "nginx - high performance web server."),
+            ("Stopped", "Postfix Mail Transport Agent."),
+            ("Stopped", "Network Time Synchronization."),
+            ("Stopped", "D-Bus System Message Bus."),
+            ("Stopped", "Daily Cleanup of Temporary Directories."),
+            ("Stopped", "Daily apt download activities."),
+            ("Stopped target", "Multi-User System."),
+            ("Stopped target", "Basic System."),
+            ("Stopped", "Journal Service."),
+            ("Reached target", "Shutdown."),
+            ("Reached target", "Final Step."),
+            ("Reached target", last),
+        ];
+        for (a, b) in jobs {
+            self.queue.push_back(Action::Write("[  ".into()));
+            self.queue.push_back(Action::Color(10, 0));
+            self.queue.push_back(Action::Write("OK".into()));
+            self.queue.push_back(Action::Color(7, 0));
+            self.queue.push_back(Action::Write(format!("  ] {a} {b}")));
+            self.line("");
+            // 0x1000877df: 0x3c + SystemRandomNumberGenerator.next(upperBound: 0x65)
+            let n = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .subsec_nanos() as u64;
+            self.delay(0x3c + n % 0x65);
+        }
+        self.delay(0x12c);
+        self.line("Sending SIGTERM to remaining processes...");
+        self.delay(0x1c2);
+        self.line("Unmounting file systems.");
+        self.delay(0x190);
+        self.line("[  OK  ] Unmounted /var.");
+        self.delay(0x78);
+        self.line("[  OK  ] Unmounted /tmp.");
+        self.delay(0x78);
+        self.line("[  OK  ] Unmounted /home.");
+        self.delay(0x12c);
+        if halt {
+            self.line("Power down.");
+            self.delay(0xdac);
+        } else {
+            self.line("Restarting system.");
+            self.delay(0x5dc);
+        }
+    }
+    fn unix_execute(&mut self, command: &str, args: &str) {
+        // Evidence: unixShell 0x100086ff2 and unixExecuteCommand 0x100088db0.
+        // The dispatcher lowercases and whitespace-trims the command, then uses
+        // the remaining argument string. History is updated by the shell before
+        // this call; keep the current command() history behavior for now.
+        let command = command.trim().to_lowercase();
+        if command.is_empty() {
+            return;
+        }
+        if !self.reference.unix_dispatch.commands.is_empty()
+            && !self.reference.unix_dispatch.commands.contains(&command)
+        {
+            self.line(format!("bash: {command}: command not found"));
+            return;
+        }
+        self.unix_command(&command.to_uppercase(), args);
+    }
+    fn unix_command(&mut self, cmd: &str, arg: &str) {
         let lower = cmd.to_lowercase();
         if !self.reference.unix_dispatch.commands.is_empty()
             && !self.reference.unix_dispatch.commands.contains(&lower)
@@ -835,33 +988,236 @@ impl Machine {
             }
         }
         match cmd {
-            "CLEAR"=>self.queue.push_back(Action::Clear),"PWD"=>self.line(self.unix_cwd.clone()),"WHOAMI"=>self.line("root"),"HOSTNAME"=>self.line("srv-01"),
-            "UNAME"=>self.line(if arg.is_empty(){"Linux"}else{"Linux srv-01 6.1.0-13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.55-1 (2023-09-29) x86_64 GNU/Linux"}),
-            "ID"=>self.line("uid=0(root) gid=0(root) groups=0(root)"),
-            "LS"=>{let path=args.iter().find(|a|!a.starts_with('-')).map(|s|self.unix_path(s)).unwrap_or_else(||self.unix_cwd.clone());let mut entries=std::collections::BTreeSet::new();for p in self.unix_files.keys(){if let Some(tail)=p.strip_prefix(&(path.trim_end_matches('/').to_owned()+"/")){entries.insert(tail.split('/').next().unwrap().to_owned());}}
-                if let Some(files)=self.unix_fs.directories.get(&path).cloned(){
-                    let hidden=arg.contains('a');let long=arg.contains('l');
-                    let files=files.iter().filter(|f|hidden||!f.name.starts_with('.')).collect::<Vec<_>>();
-                    if long{self.line(format!("total {}",files.len()*4));for f in files{self.line(format!("{} 1 root root {:>8} Apr  7 09:15 {}",f.permissions,f.size,f.name));}}
-                    else{self.line(files.iter().map(|f|f.name.clone()).collect::<Vec<_>>().join("  "));}return;
+            "CLEAR" => self.queue.push_back(Action::Clear),
+            "PWD" => self.line(self.unix_cwd.clone()),
+            "WHOAMI" => self.line("root"),
+            "HOSTNAME" => self.line("srv-01"),
+            "UNAME" => {
+                // unixExecuteCommand 0x100089564: -a is checked first, then
+                // -r, -n, -m and -s. Other arguments fall back to "Linux".
+                let option = arg.split_whitespace().find(|s| s.starts_with('-'));
+                let text: &str = match option {
+                    Some("-a") => "Linux srv-01 6.1.0-13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.55-1 (2023-09-29) x86_64 GNU/Linux",
+                    Some("-r") => "6.1.0-13-amd64",
+                    Some("-n") => "srv-01",
+                    Some("-m") => "x86_64",
+                    _ => "Linux",
+                };
+                self.line(text);
+            }
+            "ID" => self.line("uid=0(root) gid=0(root) groups=0(root)"),
+            "LS" => {
+                // unixLs parses each whitespace token after an optional '-'
+                // prefix. Flags are only recognized in those option tokens;
+                // pathnames are not searched for the letters 'a' or 'l'.
+                let mut options = Vec::new();
+                let mut path = None;
+                for token in arg.split_whitespace() {
+                    if let Some(flag) = token.strip_prefix('-') {
+                        options.extend(flag.chars());
+                    } else if path.is_none() {
+                        path = Some(self.unix_path(token));
+                    }
                 }
-                if path=="/"{for p in ["bin","boot","dev","etc","home","lib","lib64","media","mnt","opt","proc","root","run","sbin","srv","sys","tmp","usr","var"]{entries.insert(p.into());}}
-                if arg.contains('l'){self.line(format!("total {}",entries.len()*4));for e in entries{self.line(format!("-rw-r--r-- 1 root root   4096 Apr  7 09:15 {e}"));}}else{self.line(entries.into_iter().collect::<Vec<_>>().join("  "));}}
-            "CD"=>{let p=self.unix_path(&arg);if p=="/"||self.unix_fs.directories.contains_key(&p)||self.unix_files.keys().any(|f|f.starts_with(&(p.clone()+"/"))){self.unix_cwd=p;}else{self.line(format!("bash: cd: {arg}: No such file or directory"));}}
-            "CAT"|"LESS"|"MORE"|"HEAD"|"TAIL"=>{for a in args{let p=self.unix_path(a);if let Some(t)=self.unix_files.get(&p).cloned(){let lines=t.lines().collect::<Vec<_>>();let lines=if cmd=="HEAD"{&lines[..lines.len().min(10)]}else if cmd=="TAIL"{&lines[lines.len().saturating_sub(10)..]}else{&lines};self.lines(lines.iter().map(|s|s.to_string()));}else{self.line(format!("{}: {a}: No such file or directory",cmd.to_lowercase()));}}}
-            "GREP"=>{if args.len()>=2{let pattern=&args[0];let p=self.unix_path(&args[1]);if let Some(t)=self.unix_files.get(&p).cloned(){self.lines(t.lines().filter(|l|l.contains(pattern)).map(str::to_owned));}else{self.line(format!("grep: {}: No such file or directory",args[1]));}}}
-            "ECHO"=>self.line(arg),"DATE"=>self.line(format!("{} {} UTC",date_string(),time_string())),
-            "HISTORY"=>{for(i,l)in self.history.clone().into_iter().enumerate(){self.line(format!("{:5}  {l}",i+1));}}
-            "UPTIME"|"W"=>{self.line(format!(" {} up 3 days, 14:23,  1 user,  load average: 0.08, 0.12, 0.15",time_string()));if cmd=="W"{self.line("USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT");self.line("root     pts/0    192.168.1.42     09:15    0.00s  0.12s  0.01s -bash");}}
-            "WHO"=>self.line("root     pts/0        2026-04-07 09:15 (192.168.1.42)"),
-            "FREE"=>{self.line("               total        used        free      shared  buff/cache   available");self.line("Mem:           1.9Gi       412Mi       512Mi        24Mi       1.0Gi       1.4Gi");self.line("Swap:          512Mi          0B       512Mi");}
-            "DF"=>{for s in ["Filesystem      Size  Used Avail Use% Mounted on","udev           976M     0  976M   0% /dev","tmpfs          200M  592K  199M   1% /run","/dev/vda1       80G   12G   65G  16% /","tmpfs          996M     0  996M   0% /dev/shm"]{self.line(s);}}
-            "IFCONFIG"=>{self.line("Command 'ifconfig' not found, but can be installed with:");self.line("apt install net-tools");}
-            "PRINTENV"|"ENV"=>{self.line("SHELL=/bin/bash");self.line("USER=root");self.line("HOME=/root");self.line("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");}
-            "REBOOT"|"HALT"|"SHUTDOWN"=>{self.line("Sending SIGTERM to remaining processes...");self.delay(300);self.line("Unmounting file systems.");self.delay(300);self.boot(Mode::Dos);}
-            "SUDO"=>self.line("Already running as root"),
-            "RM"|"MV"|"CP"|"MKDIR"|"TOUCH"|"CHMOD"|"CHOWN"=>self.line(format!("{}: {arg}: Operation not permitted",cmd.to_lowercase())),
-            _=>self.line(format!("bash: {}: command not found",cmd.to_lowercase())),
+                let path = path.unwrap_or_else(|| self.unix_cwd.clone());
+                let hidden = options.contains(&'a');
+                let long = options.contains(&'l');
+                if let Some(files) = self.unix_fs.directories.get(&path).cloned() {
+                    let files = files
+                        .iter()
+                        .filter(|f| hidden || !f.name.starts_with('.'))
+                        .collect::<Vec<_>>();
+                    if long {
+                        self.line(format!("total {}", files.len() * 4));
+                        for f in files {
+                            self.line(format!(
+                                "{} 1 root root {:>8} Mar 15 10:22 {}",
+                                f.permissions, f.size, f.name
+                            ));
+                        }
+                    } else {
+                        self.line(
+                            files
+                                .iter()
+                                .map(|f| f.name.clone())
+                                .collect::<Vec<_>>()
+                                .join("  "),
+                        );
+                    }
+                    return;
+                }
+                // unixLs 0x10008b3e2 builds "ls: " + path + the Swift string
+                // at 0x1001496c0 (": No such file or directory").
+                self.line(format!("ls: {}: No such file or directory", path));
+            }
+            "CD" => {
+                let p = self.unix_path(&arg);
+                // unixCd checks the parent's UnixFile array and requires the
+                // directory flag; a regular file is not a valid destination.
+                let (parent, name) = p.rsplit_once('/').unwrap_or(("/", p.as_str()));
+                let parent = if parent.is_empty() { "/" } else { parent };
+                let is_dir =
+                    self.unix_fs.directories.get(parent).is_some_and(|entries| {
+                        entries.iter().any(|e| e.directory && e.name == name)
+                    }) || self.unix_fs.directories.contains_key(&p);
+                if is_dir {
+                    self.unix_cwd = p;
+                } else {
+                    self.line(format!("bash: cd: {arg}: No such file or directory"));
+                }
+            }
+            "CAT" => {
+                // unixCat 0x10008c320 handles one argument string; it does not
+                // implement head/tail/less/more aliases.
+                if arg.trim().is_empty() {
+                    self.line("cat: missing operand");
+                } else {
+                    let p = self.unix_path(arg.trim());
+                    let content = self.unix_entry(&p).and_then(|e| e.content.clone());
+                    match content {
+                        Some(t) if !t.is_empty() => self.lines(t.lines().map(str::to_owned)),
+                        Some(_) => self.line(format!("cat: {}: No content available", arg.trim())),
+                        None => {
+                            self.line(format!("cat: {}: No such file or directory", arg.trim()))
+                        }
+                    }
+                }
+            }
+            "GREP" => {
+                // unixGrep 0x10008e520 requires exactly two whitespace-separated
+                // fields: pattern and file. Its usage error is at 0x10008e7fe.
+                let fields: Vec<&str> = arg.split_whitespace().collect();
+                if fields.len() != 2 {
+                    // The generated literal-pool labels are unreliable; the
+                    // length/tagged-address pair selects this Swift string.
+                    self.line("Usage: grep PATTERN FILE");
+                } else {
+                    let pattern = fields[0].to_lowercase();
+                    let p = self.unix_path(fields[1]);
+                    match self.unix_entry(&p).and_then(|e| e.content.clone()) {
+                        Some(t) if !t.is_empty() => self.lines(
+                            t.lines()
+                                .filter(|l| l.to_lowercase().contains(&pattern))
+                                .map(str::to_owned),
+                        ),
+                        Some(_) => self.line(format!("grep: {}: No content available", fields[1])),
+                        None => {
+                            self.line(format!("grep: {}: No such file or directory", fields[1]))
+                        }
+                    }
+                }
+            }
+            "ECHO" => {
+                // Evidence: dispatcher 0x10008a336-0x10008a55f replaces $HOME,
+                // $PATH, $USER and $HOSTNAME in the argument string in that order.
+                let text = arg
+                    .replace("$HOME", "/root")
+                    .replace(
+                        "$PATH",
+                        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    )
+                    .replace("$USER", "root")
+                    .replace("$HOSTNAME", "srv-01");
+                self.line(text);
+            }
+            // unixExecuteCommand 0x100089a58 uses NSDateFormatter with
+            // "EEE MMM dd HH:mm:ss zzz yyyy"; zone formatting remains a port
+            // limitation because the original uses the host locale/timezone.
+            "DATE" => self.line(unix_date_string(true)),
+            "HISTORY" => {
+                // The dispatcher's history branch is at 0x10008a60b. It prints
+                // each entry from the shell's history array, prefixed by its
+                // one-based index and two spaces. Do not print the `history`
+                // command itself unless the shell history contains it.
+                for (i, l) in self.history.clone().into_iter().enumerate() {
+                    self.line(format!("{}  {l}", i + 1));
+                }
+            }
+            "UPTIME" | "W" => {
+                self.line(format!(
+                    " {} up 3 days, 14:23,  1 user,  load average: 0.08, 0.12, 0.15",
+                    time_string()
+                ));
+                if cmd == "W" {
+                    self.line(
+                        "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT",
+                    );
+                    self.line(
+                        "root     pts/0    192.168.1.42     09:15    0.00s  0.12s  0.01s -bash",
+                    );
+                }
+            }
+            "WHO" => self.line("root     pts/0        2026-04-07 09:15 (192.168.1.42)"),
+            "FREE" => {
+                self.line("               total        used        free      shared  buff/cache   available");
+                if arg.split_whitespace().any(|s| s == "-h") {
+                    self.line("Mem:           1.9Gi       412Mi       512Mi        24Mi       1.0Gi       1.4Gi");
+                    self.line("Swap:          512Mi          0B       512Mi");
+                } else {
+                    self.line("Mem:         2039528      421888      524800       24576     1092840     1455208");
+                    self.line("Swap:         524284           0      524284");
+                }
+            }
+            "DF" => {
+                let human = arg.split_whitespace().any(|s| s == "-h");
+                let rows: &[&str] = if human {
+                    &[
+                        "Filesystem     Size  Used Avail Use% Mounted on",
+                        "udev           976M     0  976M   0% /dev",
+                        "tmpfs          200M  592K  199M   1% /run",
+                        "/dev/vda1       80G   12G   65G  16% /",
+                        "tmpfs          996M     0  996M   0% /dev/shm",
+                        "tmpfs          5.0M     0  5.0M   0% /run/lock",
+                        "tmpfs          200M     0  200M   0% /run/user/0",
+                    ]
+                } else {
+                    &[
+                        "Filesystem     1K-blocks  Used Avail Use% Mounted on",
+                        "udev            999500       0    999500   0% /dev",
+                        "tmpfs           204536     592    203944   1% /run",
+                        "/dev/vda1     82042128 12384516  68238308  16% /",
+                        "tmpfs          1019764       0   1019764   0% /dev/shm",
+                    ]
+                };
+                self.lines(rows.iter().map(|s| s.to_string()));
+            }
+            "IFCONFIG" => {
+                self.line("");
+                self.line("Command 'ifconfig' not found, but can be installed with:");
+                self.line("apt install net-tools");
+                self.line("");
+            }
+            // unixExecuteCommand 0x100089102 calls exitPasswordAccepted 0x1000c6b50,
+            // which accepts at once when DOSLogic+0x130 is empty (default, init
+            // 0x1000b2954; only a config PASSWORD= line sets it, not modelled).
+            // Then: writeln("logout"), mydelay(0x12c), doExit (0x100089112-0x10008913d).
+            "EXIT" | "LOGOUT" => {
+                self.line("logout");
+                self.delay(300);
+                self.queue.push_back(Action::Quit);
+            }
+            // 0x10008aaec/0x10008ab5b: flush keyboard, unixRebootSequence(halt:). reboot
+            // then sets flag 0x5b so cmdBootUnix (0x100085f2b) boots Linux again; shutdown
+            // sets 0x5a and cmdBootUnix falls through to bootDOSOnce.
+            "REBOOT" => {
+                self.unix_reboot_sequence(false);
+                self.boot_after_queue(Mode::Linux);
+            }
+            "SHUTDOWN" => {
+                self.unix_reboot_sequence(true);
+                self.boot_after_queue(Mode::Dos);
+            }
+            "RM" | "RMDIR" | "MKDIR" | "TOUCH" | "CHMOD" | "CHOWN" => {
+                self.line(format!("{}: Operation not permitted", cmd.to_lowercase()))
+            }
+            // The original dispatcher recognizes vi/vim/nano but not these
+            // aliases; leave them to the command-not-found fallback.
+            "VI" | "VIM" | "NANO" => self.line(format!(
+                "{}: not available in this session",
+                cmd.to_lowercase()
+            )),
+            "SU" => self.line("Already running as root"),
+            _ => self.line(format!("bash: {}: command not found", cmd.to_lowercase())),
         }
     }
     fn basic_command(&mut self, line: &str) {
@@ -975,6 +1331,37 @@ pub fn time_string() -> String {
         % 86400;
     format!("{:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
 }
+// NSDateFormatter "EEE MMM dd HH:mm:ss yyyy" (0x100147600), with a zone field
+// ("EEE MMM dd HH:mm:ss zzz yyyy", 0x100089a76) when `zone` is set. The host
+// time zone is not available here, so UTC is used (unverified).
+pub fn unix_date_string(zone: bool) -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = (secs / 86400) as i64;
+    let t = secs % 86400;
+    let wd = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7) as usize];
+    let z = days + 719468;
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    let mon = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(m - 1) as usize];
+    format!(
+        "{wd} {mon} {d:02} {:02}:{:02}:{:02} {}{y}",
+        t / 3600,
+        t / 60 % 60,
+        t % 60,
+        if zone { "UTC " } else { "" }
+    )
+}
 pub fn date_string() -> String {
     // Gregorian civil date from days since Unix epoch, independent of OS APIs.
     let days = SystemTime::now()
@@ -1043,5 +1430,279 @@ mod tests {
         m.boot(Mode::C64);
         m.command("10 PRINT \"HELLO\"");
         assert_eq!(m.basic.get(&10).unwrap(), "PRINT \"HELLO\"");
+    }
+    fn lines_of(m: &Machine) -> Vec<String> {
+        m.queue
+            .iter()
+            .filter_map(|a| {
+                if let Action::Line(s) = a {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    #[test]
+    fn linux_exit_logs_out_without_password_prompt() {
+        // exitPasswordAccepted returns true at once for the default empty password (0x1000c6f99).
+        let mut m = machine();
+        m.mode = Mode::Linux;
+        m.command("exit");
+        assert!(m.pending.is_none());
+        assert_eq!(lines_of(&m), ["logout"]);
+        assert!(matches!(m.queue.back(), Some(Action::Quit)));
+    }
+    #[test]
+    fn linux_shutdown_runs_original_sequence() {
+        let mut m = machine();
+        m.mode = Mode::Linux;
+        m.command("shutdown");
+        let l = lines_of(&m);
+        assert!(l
+            .iter()
+            .any(|s| s == "The system is going down for halt NOW!"));
+        assert!(l.iter().any(|s| s == "[  OK  ] Unmounted /home."));
+        assert!(l.iter().any(|s| s == "Power down."));
+        assert!(!l.iter().any(|s| s == "Restarting system."));
+    }
+    #[test]
+    fn linux_reboot_restarts_linux() {
+        let mut m = machine();
+        m.mode = Mode::Linux;
+        m.command("reboot");
+        assert!(lines_of(&m).iter().any(|s| s == "Restarting system."));
+        assert!(lines_of(&m).iter().any(|s| s.starts_with("GNU GRUB")));
+    }
+    fn linux_output(m: &mut Machine, line: &str) -> Vec<String> {
+        m.mode = Mode::Linux;
+        m.queue.clear();
+        m.command(line);
+        lines_of(m)
+    }
+    #[test]
+    fn linux_dispatcher_is_case_insensitive_and_splits_args() {
+        let mut m = machine();
+        assert_eq!(linux_output(&mut m, "  PWD  ignored "), ["/root"]);
+        assert_eq!(linux_output(&mut m, "UNAME -r"), ["6.1.0-13-amd64"]);
+        assert_eq!(linux_output(&mut m, "uname -n"), ["srv-01"]);
+        assert_eq!(linux_output(&mut m, "uname -m"), ["x86_64"]);
+        assert_eq!(linux_output(&mut m, "uname -s"), ["Linux"]);
+        assert_eq!(linux_output(&mut m, "uname -x"), ["Linux"]);
+        assert_eq!(
+            linux_output(&mut m, "sudo ls"),
+            ["bash: sudo: command not found"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "mv a b"),
+            ["bash: mv: command not found"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "halt"),
+            ["bash: halt: command not found"]
+        );
+    }
+    #[test]
+    fn linux_fixed_responses_match_recovered_traces() {
+        let mut m = machine();
+        assert_eq!(
+            linux_output(&mut m, "rm anything"),
+            ["rm: Operation not permitted"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "mkdir x y"),
+            ["mkdir: Operation not permitted"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "touch a"),
+            ["touch: Operation not permitted"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "chmod 755 a"),
+            ["chmod: Operation not permitted"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "chown root a"),
+            ["chown: Operation not permitted"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "rmdir d"),
+            ["rmdir: Operation not permitted"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "vi f"),
+            ["vi: not available in this session"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "vim f"),
+            ["vim: not available in this session"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "nano f"),
+            ["nano: not available in this session"]
+        );
+        assert_eq!(linux_output(&mut m, "su root"), ["Already running as root"]);
+        assert_eq!(
+            linux_output(&mut m, "ifconfig eth0"),
+            [
+                "",
+                "Command 'ifconfig' not found, but can be installed with:",
+                "apt install net-tools",
+                ""
+            ]
+        );
+        assert_eq!(
+            linux_output(&mut m, "free -h"),
+            [
+                "               total        used        free      shared  buff/cache   available",
+                "Mem:           1.9Gi       412Mi       512Mi        24Mi       1.0Gi       1.4Gi",
+                "Swap:          512Mi          0B       512Mi",
+            ]
+        );
+        assert_eq!(
+            linux_output(&mut m, "df"),
+            [
+                "Filesystem     1K-blocks  Used Avail Use% Mounted on",
+                "udev            999500       0    999500   0% /dev",
+                "tmpfs           204536     592    203944   1% /run",
+                "/dev/vda1     82042128 12384516  68238308  16% /",
+                "tmpfs          1019764       0   1019764   0% /dev/shm",
+            ]
+        );
+        assert_eq!(
+            linux_output(&mut m, "df -h"),
+            [
+                "Filesystem     Size  Used Avail Use% Mounted on",
+                "udev           976M     0  976M   0% /dev",
+                "tmpfs          200M  592K  199M   1% /run",
+                "/dev/vda1       80G   12G   65G  16% /",
+                "tmpfs          996M     0  996M   0% /dev/shm",
+                "tmpfs          5.0M     0  5.0M   0% /run/lock",
+                "tmpfs          200M     0  200M   0% /run/user/0",
+            ]
+        );
+    }
+    #[test]
+    fn linux_echo_expands_only_original_variables() {
+        let mut m = machine();
+        assert_eq!(linux_output(&mut m, "echo hello"), ["hello"]);
+        assert_eq!(linux_output(&mut m, "echo $HOME"), ["/root"]);
+        assert_eq!(linux_output(&mut m, "echo $USER"), ["root"]);
+        assert_eq!(linux_output(&mut m, "echo $HOSTNAME"), ["srv-01"]);
+        assert_eq!(
+            linux_output(&mut m, "echo $PATH"),
+            ["/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+        );
+    }
+    #[test]
+    fn linux_cat_and_grep_usage_errors() {
+        let mut m = machine();
+        assert_eq!(linux_output(&mut m, "cat"), ["cat: missing operand"]);
+        assert_eq!(
+            linux_output(&mut m, "grep root"),
+            ["Usage: grep PATTERN FILE"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "grep root /etc/passwd extra"),
+            ["Usage: grep PATTERN FILE"]
+        );
+    }
+    #[test]
+    fn linux_path_resolution_matches_special_relative_forms() {
+        let mut m = machine();
+        m.mode = Mode::Linux;
+        assert_eq!(m.unix_path("/etc/../root"), "/root");
+        assert_eq!(m.unix_path(".."), "/");
+        assert_eq!(m.unix_path("."), "/root");
+        assert_eq!(m.unix_path("./"), "/root");
+        assert_eq!(m.unix_path("etc"), "/root/etc");
+        m.unix_cwd = "/root/sub".into();
+        assert_eq!(m.unix_path(".."), "/root");
+    }
+    #[test]
+    fn linux_cat_and_cd_use_unix_file_content_and_directory_flags() {
+        use crate::unixfs::{UnixEntry, UnixFs};
+        let mut m = machine();
+        m.mode = Mode::Linux;
+        m.set_unix_fs(UnixFs {
+            directories: BTreeMap::from([
+                (
+                    "/root".into(),
+                    vec![
+                        UnixEntry {
+                            name: "sub".into(),
+                            directory: true,
+                            executable: false,
+                            size: 0,
+                            permissions: "drwxr-xr-x".into(),
+                            content: None,
+                        },
+                        UnixEntry {
+                            name: "file".into(),
+                            directory: false,
+                            executable: false,
+                            size: 0,
+                            permissions: "-rw-r--r--".into(),
+                            content: None,
+                        },
+                        UnixEntry {
+                            name: "empty".into(),
+                            directory: false,
+                            executable: false,
+                            size: 0,
+                            permissions: "-rw-r--r--".into(),
+                            content: Some(String::new()),
+                        },
+                    ],
+                ),
+                (
+                    "/root/sub".into(),
+                    vec![UnixEntry {
+                        name: "file".into(),
+                        directory: false,
+                        executable: false,
+                        size: 12,
+                        permissions: "-rw-r--r--".into(),
+                        content: Some("alpha\nbeta\n".into()),
+                    }],
+                ),
+            ]),
+        });
+        m.unix_files
+            .insert("/root/sub/file".into(), "alpha\nbeta\n".into());
+        m.unix_files.insert("/root/empty".into(), String::new());
+        assert_eq!(linux_output(&mut m, "cat sub/file"), ["alpha", "beta"]);
+        assert_eq!(
+            linux_output(&mut m, "cat empty"),
+            ["cat: empty: No content available"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "cat missing"),
+            ["cat: missing: No such file or directory"]
+        );
+        assert_eq!(
+            linux_output(&mut m, "ls missing"),
+            ["ls: /root/missing: No such file or directory"]
+        );
+        assert_eq!(linux_output(&mut m, "ls sub"), ["file"]);
+        linux_output(&mut m, "cd sub");
+        assert_eq!(m.unix_cwd, "/root/sub");
+        linux_output(&mut m, "cd /root/file");
+        assert_eq!(m.unix_cwd, "/root/sub");
+    }
+    #[test]
+    fn linux_history_skips_consecutive_duplicates() {
+        let mut m = machine();
+        m.mode = Mode::Linux;
+        m.queue.clear();
+        m.command("echo one");
+        m.command("echo one");
+        m.command("echo two");
+        assert_eq!(m.history, ["echo one", "echo two"]);
+        m.queue.clear();
+        m.command("history");
+        let lines = lines_of(&m);
+        assert!(lines.contains(&"1  echo one".to_string()));
+        assert!(lines.contains(&"2  echo two".to_string()));
     }
 }

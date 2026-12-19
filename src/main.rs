@@ -284,7 +284,10 @@ fn run() -> Result<(), String> {
                     if matches!(machine.mode, Mode::Windows | Mode::Atari) =>
                 {
                     let (x, y) = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
-                    if machine.mode == Mode::Windows && y >= frame.height as i32 - 28 && (2..56).contains(&x) {
+                    if machine.mode == Mode::Windows
+                        && y >= frame.height as i32 - 28
+                        && (2..56).contains(&x)
+                    {
                         desktop_menu = !desktop_menu;
                     } else if desktop_menu {
                         if x >= 170 || y >= frame.height as i32 - 28 {
@@ -307,7 +310,11 @@ fn run() -> Result<(), String> {
                         desktop_window = None;
                     } else if machine.mode == Mode::Windows && x < 80 && y < 231 {
                         // Three icons, 75px pitch from y=6 (renderScene); titles from the icon table.
-                        desktop_window = Some(["My Computer", "Network Neighborhood", "Recycle Bin"][(y as usize / 75).min(2)].into());
+                        desktop_window = Some(
+                            ["My Computer", "Network Neighborhood", "Recycle Bin"]
+                                [(y as usize / 75).min(2)]
+                            .into(),
+                        );
                     } else if machine.mode == Mode::Atari && x < 144 {
                         desktop_window = Some("HARD DISK".into());
                     }
@@ -344,6 +351,7 @@ fn run() -> Result<(), String> {
                     Action::Line(s) => machine.screen.writeln(&s),
                     Action::Write(s) => machine.screen.write(&s),
                     Action::Clear => machine.screen.clear(),
+                    Action::Quit => machine.exited = true,
                     Action::Color(f, b) => {
                         machine.screen.fg = f;
                         machine.screen.bg = b;
@@ -480,7 +488,10 @@ fn run() -> Result<(), String> {
                 // times (0x10000ff5f); mydelay is warp scaled.
                 ghost_post = false;
                 ghost_pause_until = Some(
-                    now + machine::scaled_delay(1000 * fakedos::ghost::AUTO_DELAY_SECS, machine.warp),
+                    now + machine::scaled_delay(
+                        1000 * fakedos::ghost::AUTO_DELAY_SECS,
+                        machine.warp,
+                    ),
                 );
             }
             if ghost_pause_until.is_some_and(|t| now < t) {

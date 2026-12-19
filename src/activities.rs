@@ -264,25 +264,53 @@ impl Activities {
     fn tetris_screen(&self) -> Screen {
         let mut s = filled(7, 0);
         put(&mut s, 34, 1, "F A K E   T E T R I S", 14, 0);
-        put(&mut s, 30, 2, &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(20)), 7, 0);
+        put(
+            &mut s,
+            30,
+            2,
+            &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(20)),
+            7,
+            0,
+        );
         for r in 3..23 {
             put(&mut s, 30, r, "\u{2551}", 7, 0);
             put(&mut s, 51, r, "\u{2551}", 7, 0);
         }
-        put(&mut s, 30, 23, &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(20)), 7, 0);
+        put(
+            &mut s,
+            30,
+            23,
+            &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(20)),
+            7,
+            0,
+        );
         const COLORS: [u8; 8] = [0, 3, 1, 2, 6, 4, 5, 9];
         for y in 0..20 {
             for x in 0..10 {
                 let c = self.blocks[y * 10 + x] as usize;
                 if c > 0 {
-                    put(&mut s, 31 + x * 2, 3 + y, "\u{2588}\u{2588}", COLORS[c.min(7)], 0);
+                    put(
+                        &mut s,
+                        31 + x * 2,
+                        3 + y,
+                        "\u{2588}\u{2588}",
+                        COLORS[c.min(7)],
+                        0,
+                    );
                 }
             }
         }
         for (dx, dy) in self.shape(self.rotation) {
             let (x, y) = (self.px + dx, self.py + dy);
             if (0..10).contains(&x) && (0..20).contains(&y) {
-                put(&mut s, 31 + x as usize * 2, 3 + y as usize, "\u{2588}\u{2588}", COLORS[(self.piece + 1).min(7)], 0);
+                put(
+                    &mut s,
+                    31 + x as usize * 2,
+                    3 + y as usize,
+                    "\u{2588}\u{2588}",
+                    COLORS[(self.piece + 1).min(7)],
+                    0,
+                );
             }
         }
         put(&mut s, 55, 3, "SCORE", 7, 0);
@@ -290,12 +318,26 @@ impl Activities {
         put(&mut s, 55, 6, "LEVEL", 7, 0);
         put(&mut s, 55, 9, "LINES", 7, 0);
         put(&mut s, 55, 12, "NEXT", 7, 0);
-        put(&mut s, 55, 13, &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(10)), 7, 0);
+        put(
+            &mut s,
+            55,
+            13,
+            &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(10)),
+            7,
+            0,
+        );
         for r in 14..18 {
             put(&mut s, 55, r, "\u{2502}", 7, 0);
             put(&mut s, 66, r, "\u{2502}", 7, 0);
         }
-        put(&mut s, 55, 18, &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(10)), 7, 0);
+        put(
+            &mut s,
+            55,
+            18,
+            &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(10)),
+            7,
+            0,
+        );
         for (r, t) in [
             (20, "LEFT/RIGHT Move"),
             (21, "DOWN       Soft drop"),
@@ -458,7 +500,13 @@ pub fn desktop(
 /// background, taskbar fill(0,452,640,28,7) with a white top line (row 452, colour 15), Start
 /// button raised at (2,456,54,22) (pressed offset +1), flag16 sprite at (5,459), bold "Start"
 /// at (23,461), sunken clock well at (573,456,65,22), clock text at x=606,y=461.
-fn w95_desktop(frame: &mut Frame, font: &Font, menu: bool, window: Option<&str>, mouse: (i32, i32)) {
+fn w95_desktop(
+    frame: &mut Frame,
+    font: &Font,
+    menu: bool,
+    window: Option<&str>,
+    mouse: (i32, i32),
+) {
     let ui = font.face("windows");
     let font = &ui;
     frame.clear(W95[6]);
@@ -528,7 +576,12 @@ fn w95_window(frame: &mut Frame, font: &Font, title: &str) {
     frame.text(font, "File  Edit  View  Help", x + 8, y + 26, W95[0]);
     frame.rect(x + 4, y + 44, w - 8, h - 48, W95[15]);
     w95_thin_sunken(frame, x + 3, y + 43, w - 6, h - 46);
-    let items = [("hardDrive", "(C:)"), ("floppy", "3\u{bd} Floppy (A:)"), ("controlPanel", "Control Panel"), ("printers", "Printers")];
+    let items = [
+        ("hardDrive", "(C:)"),
+        ("floppy", "3\u{bd} Floppy (A:)"),
+        ("controlPanel", "Control Panel"),
+        ("printers", "Printers"),
+    ];
     for (i, (sprite, label)) in items.iter().enumerate() {
         let ix = x + 20 + i as i32 * 70;
         frame.sprite(font, sprite, ix, y + 60, 1);
@@ -585,7 +638,11 @@ fn gem_desktop(frame: &mut Frame, font: &Font, window: Option<&str>, mouse: (i32
             frame.pixel(
                 mouse.0 + dx,
                 mouse.1 + dy,
-                if dx == 0 || dx == dy / 2 { black } else { white },
+                if dx == 0 || dx == dy / 2 {
+                    black
+                } else {
+                    white
+                },
             );
         }
     }
@@ -634,22 +691,57 @@ pub fn landmark_title() -> Screen {
     }
     // Captions continue on the same line as logo rows 8 and 10 (written with write(), not writeln).
     let c8 = logo[7].chars().count();
-    put(&mut s, 1 + c8, 8, "   S y s t e m  S p e e d  T e s t  ", 7, 0);
+    put(
+        &mut s,
+        1 + c8,
+        8,
+        "   S y s t e m  S p e e d  T e s t  ",
+        7,
+        0,
+    );
     let c10 = logo[9].chars().count();
     put(&mut s, 1 + c10, 10, "          V e r s i o n  6.00", 7, 0);
     let text = [
-        (15, "         Copyright (C) 1993 Landmark Research International Corporation "),
-        (16, "                                Licensed to Herr Schibulski             "),
-        (18, "          Valid command-line switches for this program are as follows:  "),
-        (20, "                     /b  - bypass this initial screen                   "),
-        (21, "                     /nv - don't perform initial video test             "),
-        (22, "                     /q  - run in quiet mode (no sound)                 "),
-        (23, "                     /xx - run for 'xx' seconds, then exit              "),
+        (
+            15,
+            "         Copyright (C) 1993 Landmark Research International Corporation ",
+        ),
+        (
+            16,
+            "                                Licensed to Herr Schibulski             ",
+        ),
+        (
+            18,
+            "          Valid command-line switches for this program are as follows:  ",
+        ),
+        (
+            20,
+            "                     /b  - bypass this initial screen                   ",
+        ),
+        (
+            21,
+            "                     /nv - don't perform initial video test             ",
+        ),
+        (
+            22,
+            "                     /q  - run in quiet mode (no sound)                 ",
+        ),
+        (
+            23,
+            "                     /xx - run for 'xx' seconds, then exit              ",
+        ),
     ];
     for (r, t) in text {
         put(&mut s, 1, r, t, 7, 0);
     }
-    put(&mut s, 1, 25, "                  Press a key or a mouse button to continue...                 ", 0, 7);
+    put(
+        &mut s,
+        1,
+        25,
+        "                  Press a key or a mouse button to continue...                 ",
+        0,
+        7,
+    );
     s
 }
 
@@ -658,14 +750,39 @@ pub fn landmark_title() -> Screen {
 /// original and are GUESSES here. `progress` (0..=1) grows the bars.
 pub fn landmark_main(progress: f64) -> Screen {
     let mut s = filled(15, 4);
-    put(&mut s, 1, 1, " System Speed Test for FakeDOS '95 Computer                                     ", 7, 0);
-    put(&mut s, 1, 2, " (c) 1993 by Dr. K. Blume, Germany                                              ", 7, 0);
+    put(
+        &mut s,
+        1,
+        1,
+        " System Speed Test for FakeDOS '95 Computer                                     ",
+        7,
+        0,
+    );
+    put(
+        &mut s,
+        1,
+        2,
+        " (c) 1993 by Dr. K. Blume, Germany                                              ",
+        7,
+        0,
+    );
     // Result box: cols 31..76, rows 4..10, CP437 double frame; fg 0xb/0xe chosen by a threshold
     // compare in the original (0xe assumed), bg 0.
     let (frame_fg, frame_bg) = (14, 0);
-    put(&mut s, 31, 4, &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(45)), frame_fg, frame_bg);
+    put(
+        &mut s,
+        31,
+        4,
+        &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(45)),
+        frame_fg,
+        frame_bg,
+    );
     let inner = [
-        (5, " CPU Type : INTEL Pentium I  ", "    This computer performs like a"),
+        (
+            5,
+            " CPU Type : INTEL Pentium I  ",
+            "    This computer performs like a",
+        ),
         (6, " CPU Clock: 166 MHz", ""),
         (7, " FPU Type : Built-in", ""),
         (8, " Video    : VGA", "        FLOWER SYSTEMS UNLIMITED"),
@@ -673,10 +790,24 @@ pub fn landmark_main(progress: f64) -> Screen {
     ];
     for (r, left, text) in inner {
         put(&mut s, 1, r, &format!("{left:<30}"), 15, 4);
-        put(&mut s, 31, r, &format!("\u{2551}{text:<45}\u{2551}"), frame_fg, frame_bg);
+        put(
+            &mut s,
+            31,
+            r,
+            &format!("\u{2551}{text:<45}\u{2551}"),
+            frame_fg,
+            frame_bg,
+        );
     }
     put(&mut s, 1, 10, " Scale    :                   ", 15, 4);
-    put(&mut s, 31, 10, &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(45)), frame_fg, frame_bg);
+    put(
+        &mut s,
+        31,
+        10,
+        &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(45)),
+        frame_fg,
+        frame_bg,
+    );
     let axis = "        0    1000  2000  3000  4000  5000  6000  7000  8000  9000  10000";
     let rule = format!("        \u{251c}{}\u{2524}", "\u{2500}".repeat(61));
     for (axis_row, label, score) in [(12, "   CPU :", 3400.0), (16, "   FPU :", 2100.0)] {
@@ -694,7 +825,14 @@ pub fn landmark_main(progress: f64) -> Screen {
     let n = ((900.0 * progress / 10000.0) * 60.0) as usize;
     put(&mut s, 9, 22, &"\u{2588}".repeat(n), 14, 4);
     fill_row(&mut s, 25, 7, 0);
-    put(&mut s, 1, 25, "          F3/F4=CPU/FPU Scale  F5/F6=Vid Scale  F9=Retest  F10=Sound  ESC=End", 7, 0);
+    put(
+        &mut s,
+        1,
+        25,
+        "          F3/F4=CPU/FPU Scale  F5/F6=Vid Scale  F9=Retest  F10=Sound  ESC=End",
+        7,
+        0,
+    );
     s
 }
 
@@ -704,10 +842,22 @@ pub fn bluescreen() -> Screen {
     let mut s = filled(15, 1);
     put(&mut s, 36, 8, " Windows ", 1, 7);
     let lines = [
-        (10, "  A fatal exception 0E has occurred at 0028:C0011E36 in VXD VMM(01) +"),
-        (11, "  00010E36. The current application will be terminated."),
-        (13, "  *  Press any key to terminate the current application."),
-        (14, "  *  Press CTRL+ALT+DEL again to restart your computer. You will"),
+        (
+            10,
+            "  A fatal exception 0E has occurred at 0028:C0011E36 in VXD VMM(01) +",
+        ),
+        (
+            11,
+            "  00010E36. The current application will be terminated.",
+        ),
+        (
+            13,
+            "  *  Press any key to terminate the current application.",
+        ),
+        (
+            14,
+            "  *  Press CTRL+ALT+DEL again to restart your computer. You will",
+        ),
         (15, "     lose any unsaved information in all applications."),
         (17, "                         Press any key to continue "),
     ];
@@ -757,9 +907,32 @@ pub fn defrag(ticks: u64) -> Screen {
     let pct = (done * 100 / total) as usize;
     let secs = ticks / 60;
     put(&mut s, 3, 19, &format!("Cluster {done}"), 7, 0);
-    put(&mut s, 3, 20, &format!("{}{}", "\u{2588}".repeat(pct * 30 / 100), "\u{2591}".repeat(30 - pct * 30 / 100)), 7, 0);
+    put(
+        &mut s,
+        3,
+        20,
+        &format!(
+            "{}{}",
+            "\u{2588}".repeat(pct * 30 / 100),
+            "\u{2591}".repeat(30 - pct * 30 / 100)
+        ),
+        7,
+        0,
+    );
     put(&mut s, 3, 21, &format!("{pct}%"), 7, 0);
-    put(&mut s, 3, 22, &format!("Elapsed Time: {}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60), 7, 0);
+    put(
+        &mut s,
+        3,
+        22,
+        &format!(
+            "Elapsed Time: {}:{:02}:{:02}",
+            secs / 3600,
+            secs / 60 % 60,
+            secs % 60
+        ),
+        7,
+        0,
+    );
     put(&mut s, 3, 23, "Full Optimization", 7, 0);
     frame(&mut s, 41, 18, 38, 6, " Legend ");
     let legend = [
@@ -783,11 +956,32 @@ pub fn defrag(ticks: u64) -> Screen {
 }
 
 fn frame(s: &mut Screen, col: usize, row: usize, w: usize, h: usize, title: &str) {
-    put(s, col, row, &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(w - 2)), 7, 0);
+    put(
+        s,
+        col,
+        row,
+        &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(w - 2)),
+        7,
+        0,
+    );
     for r in 1..h - 1 {
-        put(s, col, row + r, &format!("\u{2502}{}\u{2502}", " ".repeat(w - 2)), 7, 0);
+        put(
+            s,
+            col,
+            row + r,
+            &format!("\u{2502}{}\u{2502}", " ".repeat(w - 2)),
+            7,
+            0,
+        );
     }
-    put(s, col, row + h - 1, &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(w - 2)), 7, 0);
+    put(
+        s,
+        col,
+        row + h - 1,
+        &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(w - 2)),
+        7,
+        0,
+    );
     put(s, col + (w - title.chars().count()) / 2, row, title, 15, 0);
 }
 
@@ -822,7 +1016,14 @@ pub fn pentagon() -> Screen {
 pub fn bios_summary() -> Screen {
     let mut s = filled(7, 0);
     put(&mut s, 1, 1, "  AWARD Modular BIOS v4.50PG", 7, 0);
-    put(&mut s, 1, 2, "  Copyright (C) 1994-95, Award Software, Inc.", 7, 0);
+    put(
+        &mut s,
+        1,
+        2,
+        "  Copyright (C) 1994-95, Award Software, Inc.",
+        7,
+        0,
+    );
     let rows = [
         " CPU-Type      : Pentium                   Base Memory   :      640 K ",
         " Co-Processor  : Installed                 Ext. Memory   :    31744 K ",
@@ -853,7 +1054,9 @@ pub fn turbo_ide() -> Screen {
     let mut s = filled(7, 1);
     fill_row(&mut s, 1, 0, 7);
     let mut col = 2;
-    for name in ["File", "Edit", "Search", "Run", "Compile", "Debug", "Tools", "Options", "Window", "Help"] {
+    for name in [
+        "File", "Edit", "Search", "Run", "Compile", "Debug", "Tools", "Options", "Window", "Help",
+    ] {
         let mut chars = name.chars();
         let first = chars.next().unwrap().to_string();
         put(&mut s, col, 1, &first, 4, 7);
@@ -861,11 +1064,32 @@ pub fn turbo_ide() -> Screen {
         col += name.len() + 2;
     }
     let (w, h) = (80usize, 23usize);
-    put(&mut s, 1, 2, &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(w - 2)), 7, 1);
+    put(
+        &mut s,
+        1,
+        2,
+        &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(w - 2)),
+        7,
+        1,
+    );
     for r in 1..h - 1 {
-        put(&mut s, 1, 2 + r, &format!("\u{2551}{}\u{2551}", " ".repeat(w - 2)), 7, 1);
+        put(
+            &mut s,
+            1,
+            2 + r,
+            &format!("\u{2551}{}\u{2551}", " ".repeat(w - 2)),
+            7,
+            1,
+        );
     }
-    put(&mut s, 1, 2 + h - 1, &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(w - 2)), 7, 1);
+    put(
+        &mut s,
+        1,
+        2 + h - 1,
+        &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(w - 2)),
+        7,
+        1,
+    );
     put(&mut s, 33, 2, " FDOS.PAS ", 15, 1);
     put(&mut s, 1, 3, "\u{2551}", 7, 1);
     for (i, l) in [
@@ -883,7 +1107,14 @@ pub fn turbo_ide() -> Screen {
     {
         put(&mut s, 3, 4 + i, l, 14, 1);
     }
-    put(&mut s, 3, 23, "Welcome to Turbo Pascal.  Press F10 to activate the menus.", 7, 1);
+    put(
+        &mut s,
+        3,
+        23,
+        "Welcome to Turbo Pascal.  Press F10 to activate the menus.",
+        7,
+        1,
+    );
     fill_row(&mut s, 25, 0, 7);
     put(&mut s, 2, 25, "F1", 4, 7);
     put(&mut s, 5, 25, "Help", 0, 7);
@@ -904,15 +1135,22 @@ pub fn turbo_ide() -> Screen {
 mod tests {
     use super::*;
     fn row(s: &Screen, r: usize) -> String {
-        s.cells[(r - 1) * s.cols..r * s.cols].iter().map(|c| c.ch).collect()
+        s.cells[(r - 1) * s.cols..r * s.cols]
+            .iter()
+            .map(|c| c.ch)
+            .collect()
     }
     #[test]
     fn landmark_title_rows_match_binary_order() {
         let s = landmark_title();
         assert!(row(&s, 8).contains("S y s t e m  S p e e d  T e s t"));
         assert!(row(&s, 10).contains("V e r s i o n  6.00"));
-        assert!(row(&s, 15).contains("Copyright (C) 1993 Landmark Research International Corporation"));
-        assert!(row(&s, 25).trim().starts_with("Press a key or a mouse button"));
+        assert!(
+            row(&s, 15).contains("Copyright (C) 1993 Landmark Research International Corporation")
+        );
+        assert!(row(&s, 25)
+            .trim()
+            .starts_with("Press a key or a mouse button"));
         assert_eq!((s.cells[24 * 80 + 20].fg, s.cells[24 * 80 + 20].bg), (0, 7));
     }
     #[test]

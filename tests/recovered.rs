@@ -83,7 +83,8 @@ fn bundled_autoexec_is_used() {
 #[ignore = "requires privately recovered original data"]
 fn linux_has_real_recovered_virtual_files() {
     let mut m = machine();
-    assert_eq!(m.unix_fs.directories.len(), 24);
+    // buildUnixFilesystem plus debianFilesystemAdditions (0x10005c450).
+    assert_eq!(m.unix_fs.directories.len(), 30);
     m.mode = Mode::Linux;
     let result = output(&mut m, "cat /etc/passwd");
     assert!(result.iter().any(|s| s.starts_with("root:")));
@@ -133,9 +134,112 @@ fn c64_replays_actual_demo() {
 
 #[test]
 #[ignore = "requires privately recovered original data"]
+fn vol_and_tree_headers_match_recovered_strings() {
+    let mut m = machine();
+    assert_eq!(
+        output(&mut m, "vol"),
+        vec![
+            " Volume in drive C is MS-DOS",
+            " Volume Serial Number is 1830-AZF7",
+            "",
+        ]
+    );
+    let tree = output(&mut m, "tree");
+    assert_eq!(
+        tree,
+        vec![
+            "Directory PATH listing for Volume MS-DOS",
+            "Volume Serial Number is 1830-AZF7",
+            "C:\\",
+            "ÃÄÄÄDOS",
+            "ÃÄÄÄWINDOWS",
+            "³   ÃÄÄÄSYSTEM",
+            "³   ÃÄÄÄCOMMAND",
+            "³   ÃÄÄÄTEMP",
+            "³   ÃÄÄÄFONTS",
+            "³   ÃÄÄÄHELP",
+            "³   ÀÄÄÄMEDIA",
+            "ÃÄÄÄPROGRAMME",
+            "³   ÃÄÄÄTOOLS",
+            "³   ÀÄÄÄGAMES",
+            "ÀÄÄÄTEMP",
+            "",
+        ]
+    );
+}
+
+#[test]
+#[ignore = "requires privately recovered original data"]
+fn path_matches_recovered_inline_response() {
+    let mut m = machine();
+    m.reference.dispatch.clear();
+    assert_eq!(
+        output(&mut m, "path"),
+        vec!["PATH=C:\\WINDOWS;C:\\WINDOWS\\COMMAND;C:\\DOS", ""]
+    );
+}
+
+#[test]
+#[ignore = "requires privately recovered original data"]
+fn echo_matches_parameter_and_blank_line_behavior() {
+    let mut m = machine();
+    assert_eq!(output(&mut m, "echo"), vec!["ECHO is on", ""]);
+    assert_eq!(output(&mut m, "echo hello world"), vec!["hello world", ""]);
+}
+
+#[test]
+#[ignore = "requires privately recovered original data"]
+fn set_without_parameters_matches_recovered_report() {
+    let mut m = machine();
+    assert_eq!(
+        output(&mut m, "set"),
+        vec![
+            "COMSPEC=C:\\COMMAND.COM",
+            "PATH=C:\\WINDOWS;C:\\WINDOWS\\COMMAND;C:\\DOS",
+            "PROMPT=$p$g",
+            "TEMP=C:\\WINDOWS\\TEMP",
+            "TMP=C:\\WINDOWS\\TEMP",
+            "BLASTER=A220 I7 D1 T4",
+            "",
+        ]
+    );
+    assert_eq!(output(&mut m, "set temp=d:\\temp"), vec![""]);
+}
+
+#[test]
+#[ignore = "requires privately recovered original data"]
+fn version_and_inlines_keep_recovered_blank_lines() {
+    let mut m = machine();
+    m.reference.dispatch.clear();
+    assert_eq!(
+        output(&mut m, "ver"),
+        vec![
+            "",
+            "Microsoft(R) MS-DOS(R) Version 4.0",
+            "             (C)Copyright Microsoft Corp 1981-1994.",
+            ""
+        ]
+    );
+}
+
+#[test]
+#[ignore = "requires privately recovered original data"]
 fn unsupported_advertised_commands_stay_unsupported() {
     let mut m = machine();
-    for cmd in ["mkdir TEST", "win", "snake", "ver.exe", "xcopy", "auto"] {
+    for cmd in [
+        "mkdir TEST",
+        "md TEST",
+        "win",
+        "win95",
+        "c:",
+        "snake",
+        "ver.exe",
+        "path.exe",
+        "xcopy",
+        "auto",
+        "invaders",
+        "turbo.ex",
+    ] {
         assert_eq!(
             output(&mut m, cmd),
             vec!["Command or filename not found", ""]
@@ -203,7 +307,10 @@ fn px(f: &fakedos::graphics::Frame, x: usize, y: usize) -> [u8; 3] {
 #[test]
 #[ignore = "requires privately recovered original data"]
 fn windows95_desktop_matches_recovered_geometry() {
-    use fakedos::{activities, graphics::{Font, Frame}};
+    use fakedos::{
+        activities,
+        graphics::{Font, Frame},
+    };
     let font = Font::load(&reference::default_data()).unwrap();
     let mut f = Frame::new(640, 480);
     activities::desktop(Mode::Windows, &mut f, &font, false, None, (600, 300));
@@ -219,7 +326,11 @@ fn windows95_desktop_matches_recovered_geometry() {
 #[test]
 #[ignore = "requires privately recovered original data"]
 fn gem_and_ql_render_without_panicking() {
-    use fakedos::{activities, graphics::{Font, Frame}, screen::Screen};
+    use fakedos::{
+        activities,
+        graphics::{Font, Frame},
+        screen::Screen,
+    };
     let font = Font::load(&reference::default_data()).unwrap();
     let mut f = Frame::new(640, 400);
     activities::desktop(Mode::Atari, &mut f, &font, false, Some("HARD DISK"), (5, 5));
