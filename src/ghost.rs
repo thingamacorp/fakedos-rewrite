@@ -1,4 +1,4 @@
-//! Typing rules traced at 0x10000f0a0. Keyboard-neighbor selection is approximate.
+//! Typing rules traced at 0x10000f0a0 and 0x1000ddc40.
 use crate::reference::GhostCommand;
 use std::collections::VecDeque;
 
@@ -264,7 +264,7 @@ impl<R: RandomSource> Ghost<R> {
                 // 0x10000f204 compares EDX (the low 32 bits of the high product)
                 // with 6; for this multiplier that is equivalent to high == 6.
                 if typo_high == 6 {
-                    if let Some(n) = neighbor(c) {
+                    if let Some(n) = neighbor(c, &mut self.random) {
                         self.events.push_back(Keystroke::Char(n));
                         self.events.push_back(Keystroke::Wait(1000));
                         self.events.push_back(Keystroke::Backspace);
@@ -272,7 +272,8 @@ impl<R: RandomSource> Ghost<R> {
                     }
                 }
             }
-            // 0x10000f280..0x10000f29a: a character equal to "@" jumps to 0x10000f2bd,
+            // 0x10000f280..0x10000f29a directly compare both inline string words
+            // with the representation of "@"; equality jumps to 0x10000f2bd,
             // skipping the write at 0x10000f2f0 and doing mydelay(100) (0x10000f2c5).
             // Every character then falls into the common delay below.
             if c == '@' {
@@ -303,21 +304,28 @@ fn product_parts(value: u64, multiplier: u64) -> (u64, u64) {
     (product as u64, (product >> 64) as u64)
 }
 
-fn neighbor(c: char) -> Option<char> {
-    let lower = c.to_ascii_lowercase();
-    for row in ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"] {
-        if let Some(p) = row.find(lower) {
-            let b = row.as_bytes();
-            return Some(
-                b[if p + 1 < b.len() {
-                    p + 1
-                } else {
-                    p.saturating_sub(1)
-                }] as char,
-            );
-        }
-    }
-    None
+fn neighbor<R: RandomSource>(c: char, random: &mut R) -> Option<char> {
+    // QWERTY static arrays at 0x1001916a0..0x10019219f, paired with
+    // keys in the initializer at 0x1000dcf20. The original also detects
+    // QWERTZ on macOS; choosing QWERTY here is a cross-platform fallback.
+    let choices = match c.to_ascii_lowercase() {
+        'q' => "wa", 'w' => "qeas", 'e' => "wrsd", 'r' => "etdf",
+        't' => "ryfg", 'y' => "tugh", 'u' => "yihj", 'i' => "uojk",
+        'o' => "ipkl", 'p' => "ol", 'a' => "qwsz", 's' => "weadzx",
+        'd' => "ersfxc", 'f' => "rtdgcv", 'g' => "tyfhvb", 'h' => "yugjbn",
+        'j' => "uihknm", 'k' => "iojlm", 'l' => "opk", 'z' => "asx",
+        'x' => "sdzc", 'c' => "dfxv", 'v' => "fgcb", 'b' => "ghvn",
+        'n' => "hjbm", 'm' => "jkn", _ => return None,
+    };
+    // Swift next(upperBound:) uses a full-width product and rejection.
+    let n = choices.len() as u64;
+    let threshold = n.wrapping_neg() % n;
+    let index = loop {
+        let (low, high) = product_parts(random.random_u64(), n);
+        if low >= threshold { break high as usize; }
+    };
+    let result = choices.as_bytes()[index] as char;
+    Some(if c.is_uppercase() { result.to_ascii_uppercase() } else { result })
 }
 
 #[cfg(test)]
@@ -392,10 +400,18 @@ mod tests {
         // First low product is zero (redraw); second low product is 0xe and
         // high product is 6, so the neighbor typo is emitted. The final value
         // selects a 123 ms delay without another typo draw.
-        let mut g = ghost(&[0, 0x999999999999999b, 0x1f74e0082f0e93d2]);
+        let mut g = ghost(&[0, 0x999999999999999b, 1, 0x1f74e0082f0e93d2]);
         g.type_command_with_errors_for_test("x");
         assert!(g.events.iter().any(|e| matches!(e, Keystroke::Backspace)));
         assert!(matches!(g.events.back(), Some(Keystroke::Wait(123))));
+    }
+
+    #[test]
+    fn neighbors_follow_qwerty_table_and_preserve_case() {
+        assert_eq!(neighbor('Q', &mut FixedRandom([1].into())), Some('W'));
+        assert_eq!(neighbor('x', &mut FixedRandom([u64::MAX].into())), Some('c'));
+        assert_eq!(neighbor('1', &mut FixedRandom([].into())), None);
+        assert_eq!(neighbor('@', &mut FixedRandom([].into())), None);
     }
 
     #[test]
