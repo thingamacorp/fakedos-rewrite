@@ -188,6 +188,7 @@ impl<R: RandomSource> Planner<R> {
 pub struct Ghost<R = SystemRandom> {
     random: R,
     deck: Deck,
+    pub keyboard_layout: KeyboardLayout,
     pub events: VecDeque<Keystroke>,
     pub command: String,
     pub case: u32,
@@ -202,6 +203,7 @@ impl<R: RandomSource> Ghost<R> {
         Self {
             random,
             deck: Deck::new(),
+            keyboard_layout: KeyboardLayout::Qwerty,
             events: VecDeque::new(),
             command: String::new(),
             case: 0,
@@ -264,7 +266,7 @@ impl<R: RandomSource> Ghost<R> {
                 // 0x10000f204 compares EDX (the low 32 bits of the high product)
                 // with 6; for this multiplier that is equivalent to high == 6.
                 if typo_high == 6 {
-                    if let Some(n) = neighbor(c, &mut self.random) {
+                    if let Some(n) = neighbor(c, self.keyboard_layout, &mut self.random) {
                         self.events.push_back(Keystroke::Char(n));
                         self.events.push_back(Keystroke::Wait(1000));
                         self.events.push_back(Keystroke::Backspace);
@@ -304,28 +306,112 @@ fn product_parts(value: u64, multiplier: u64) -> (u64, u64) {
     (product as u64, (product >> 64) as u64)
 }
 
-fn neighbor<R: RandomSource>(c: char, random: &mut R) -> Option<char> {
-    // QWERTY static arrays at 0x1001916a0..0x10019219f, paired with
-    // keys in the initializer at 0x1000dcf20. The original also detects
-    // QWERTZ on macOS; choosing QWERTY here is a cross-platform fallback.
-    let choices = match c.to_ascii_lowercase() {
-        'q' => "wa", 'w' => "qeas", 'e' => "wrsd", 'r' => "etdf",
-        't' => "ryfg", 'y' => "tugh", 'u' => "yihj", 'i' => "uojk",
-        'o' => "ipkl", 'p' => "ol", 'a' => "qwsz", 's' => "weadzx",
-        'd' => "ersfxc", 'f' => "rtdgcv", 'g' => "tyfhvb", 'h' => "yugjbn",
-        'j' => "uihknm", 'k' => "iojlm", 'l' => "opk", 'z' => "asx",
-        'x' => "sdzc", 'c' => "dfxv", 'v' => "fgcb", 'b' => "ghvn",
-        'n' => "hjbm", 'm' => "jkn", _ => return None,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardLayout {
+    Qwerty,
+    Qwertz,
+}
+
+impl KeyboardLayout {
+    /// The macOS input source ID test at 0x1000ddac1..0x1000ddc28.
+    /// Missing IDs, and IDs without these case-sensitive substrings, use QWERTY.
+    pub fn from_macos_input_source_id(id: Option<&str>) -> Self {
+        if id.is_some_and(|id| {
+            ["German", "Austrian", "Swiss"]
+                .iter()
+                .any(|s| id.contains(s))
+        }) {
+            Self::Qwertz
+        } else {
+            Self::Qwerty
+        }
+    }
+}
+
+fn neighbor<R: RandomSource>(c: char, layout: KeyboardLayout, random: &mut R) -> Option<char> {
+    // Arrays at 0x1001916a0..0x10019219f and 0x1001921a8..0x100192e10;
+    // initializers at 0x1000dcf20 and 0x1000dd490 respectively. On non-macOS
+    // hosts we default to QWERTY: no equivalent input-source ID is available here.
+    let lower = c.to_lowercase().next()?;
+    let choices = match layout {
+        KeyboardLayout::Qwertz => match lower {
+            'q' => "wa",
+            'w' => "qeas",
+            'e' => "wrsd",
+            'r' => "etdf",
+            't' => "rzfg",
+            'z' => "tugh",
+            'u' => "zihj",
+            'i' => "uojk",
+            'o' => "ipkl",
+            'p' => "oülö",
+            'ü' => "pöä",
+            'a' => "qwsy",
+            's' => "weadyx",
+            'd' => "ersfxc",
+            'f' => "rtdgcv",
+            'g' => "tzfhvb",
+            'h' => "zugjbn",
+            'j' => "uihknm",
+            'k' => "iojlm",
+            'l' => "opkö",
+            'ö' => "läpü",
+            'ä' => "öü",
+            'y' => "asx",
+            'x' => "sdyc",
+            'c' => "dfxv",
+            'v' => "fgcb",
+            'b' => "ghvn",
+            'n' => "hjbm",
+            'm' => "jkn",
+            'ß' => "p0",
+            _ => return None,
+        },
+        KeyboardLayout::Qwerty => match lower {
+            'q' => "wa",
+            'w' => "qeas",
+            'e' => "wrsd",
+            'r' => "etdf",
+            't' => "ryfg",
+            'y' => "tugh",
+            'u' => "yihj",
+            'i' => "uojk",
+            'o' => "ipkl",
+            'p' => "ol",
+            'a' => "qwsz",
+            's' => "weadzx",
+            'd' => "ersfxc",
+            'f' => "rtdgcv",
+            'g' => "tyfhvb",
+            'h' => "yugjbn",
+            'j' => "uihknm",
+            'k' => "iojlm",
+            'l' => "opk",
+            'z' => "asx",
+            'x' => "sdzc",
+            'c' => "dfxv",
+            'v' => "fgcb",
+            'b' => "ghvn",
+            'n' => "hjbm",
+            'm' => "jkn",
+            _ => return None,
+        },
     };
     // Swift next(upperBound:) uses a full-width product and rejection.
-    let n = choices.len() as u64;
+    let n = choices.chars().count() as u64;
     let threshold = n.wrapping_neg() % n;
     let index = loop {
         let (low, high) = product_parts(random.random_u64(), n);
-        if low >= threshold { break high as usize; }
+        if low >= threshold {
+            break high as usize;
+        }
     };
-    let result = choices.as_bytes()[index] as char;
-    Some(if c.is_uppercase() { result.to_ascii_uppercase() } else { result })
+    let result = choices.chars().nth(index).unwrap();
+    Some(if c.is_uppercase() {
+        result.to_uppercase().next().unwrap_or(result)
+    } else {
+        result
+    })
 }
 
 #[cfg(test)]
@@ -408,10 +494,68 @@ mod tests {
 
     #[test]
     fn neighbors_follow_qwerty_table_and_preserve_case() {
-        assert_eq!(neighbor('Q', &mut FixedRandom([1].into())), Some('W'));
-        assert_eq!(neighbor('x', &mut FixedRandom([u64::MAX].into())), Some('c'));
-        assert_eq!(neighbor('1', &mut FixedRandom([].into())), None);
-        assert_eq!(neighbor('@', &mut FixedRandom([].into())), None);
+        assert_eq!(
+            neighbor('Q', KeyboardLayout::Qwerty, &mut FixedRandom([1].into())),
+            Some('W')
+        );
+        assert_eq!(
+            neighbor(
+                'x',
+                KeyboardLayout::Qwerty,
+                &mut FixedRandom([u64::MAX].into())
+            ),
+            Some('c')
+        );
+        assert_eq!(
+            neighbor('1', KeyboardLayout::Qwerty, &mut FixedRandom([].into())),
+            None
+        );
+        assert_eq!(
+            neighbor('@', KeyboardLayout::Qwerty, &mut FixedRandom([].into())),
+            None
+        );
+    }
+
+    #[test]
+    fn qwertz_uses_character_indices_and_original_layout_detection() {
+        assert_eq!(
+            neighbor(
+                'P',
+                KeyboardLayout::Qwertz,
+                &mut FixedRandom([u64::MAX].into())
+            ),
+            Some('Ö')
+        );
+        assert_eq!(
+            neighbor(
+                'Ü',
+                KeyboardLayout::Qwertz,
+                &mut FixedRandom([u64::MAX].into())
+            ),
+            Some('Ä')
+        );
+        assert_eq!(
+            neighbor(
+                'ß',
+                KeyboardLayout::Qwertz,
+                &mut FixedRandom([u64::MAX].into())
+            ),
+            Some('0')
+        );
+        for id in ["com.apple.keylayout.German", "Austrian", "SwissFrench"] {
+            assert_eq!(
+                KeyboardLayout::from_macos_input_source_id(Some(id)),
+                KeyboardLayout::Qwertz
+            );
+        }
+        assert_eq!(
+            KeyboardLayout::from_macos_input_source_id(Some("german")),
+            KeyboardLayout::Qwerty
+        );
+        assert_eq!(
+            KeyboardLayout::from_macos_input_source_id(None),
+            KeyboardLayout::Qwerty
+        );
     }
 
     #[test]

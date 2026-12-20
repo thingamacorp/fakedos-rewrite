@@ -120,6 +120,16 @@ fn run() -> Result<(), String> {
     let mut activity = Activities::new();
     let mut old_activity = Activity::Shell;
     let mut typer = fakedos::ghost::Ghost::new(start.elapsed().as_nanos() as u64 + 19912026);
+    // Host stand-in for the original's macOS input-source check: on a QWERTZ
+    // layout the key in the US "Y" position produces "z".
+    if sdl3::keyboard::Keycode::from_scancode(
+        sdl3::keyboard::Scancode::Y,
+        sdl3::sys::keycode::SDL_KMOD_NONE,
+        false,
+    ) == Some(Keycode::Z)
+    {
+        typer.keyboard_layout = fakedos::ghost::KeyboardLayout::Qwertz;
+    }
     let mut ghost_active = false;
     let mut ghost_running = false;
     let mut ghost_post = false;
@@ -147,7 +157,9 @@ fn run() -> Result<(), String> {
     let mut mouse = (0, 0);
     let mut frame = Frame::new(640, 400);
     let mut frames = 0;
-    let mut boot_menu: Option<(Instant, u8)> = None;
+    let mut boot_menu: Option<(Instant, Duration, u8)> = None;
+    let mut boot_key_wait = false;
+    let mut boot_key_seen = false;
     'app: loop {
         let frame_start = Instant::now();
         let now = Instant::now();
@@ -190,17 +202,21 @@ fn run() -> Result<(), String> {
                         );
                         continue;
                     }
-                    if let Some((deadline, choice)) = boot_menu.as_mut() {
+                    if let Some((deadline, _, choice)) = boot_menu.as_mut() {
                         match key {
                             Keycode::_1 | Keycode::Up => *choice = 1,
                             Keycode::_2 | Keycode::Down => *choice = 2,
-                            Keycode::Return | Keycode::KpEnter => *deadline = now,
-                            Keycode::F5 => {
-                                *choice = 2;
+                            _ => {
+                                boot_key_seen = true;
                                 *deadline = now;
                             }
-                            _ => {}
                         }
+                        continue;
+                    }
+                    if boot_key_wait {
+                        boot_key_seen = true;
+                        boot_key_wait = false;
+                        next_action = now;
                         continue;
                     }
                     if key == Keycode::C && keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) {
@@ -315,8 +331,12 @@ fn run() -> Result<(), String> {
                                 [(y as usize / 75).min(2)]
                             .into(),
                         );
-                    } else if machine.mode == Mode::Atari && x < 144 {
-                        desktop_window = Some("HARD DISK".into());
+                    } else if machine.mode == Mode::Atari {
+                        if let Some(index) = activities::gem_desk_icon_at(x, y) {
+                            // GUESS: a single click opens the placeholder; the original
+                            // distinguishes selection and double-click activation.
+                            desktop_window = Some(activities::GEM_DESK_ICONS[index].0.into());
+                        }
                     }
                 }
                 _ => {}
@@ -325,15 +345,30 @@ fn run() -> Result<(), String> {
         if machine.exited {
             break;
         }
-        if let Some((deadline, choice)) = boot_menu {
+        if let Some((deadline, _, choice)) = boot_menu {
             if now >= deadline {
                 boot_menu = None;
+                // The original clears the status line, but leaves the selected
+                // menu on screen during the first DOS wait (0x1000c105b).
+                for (row, text, selected) in [
+                    (4, "  1. Windows 95             ", choice == 1),
+                    (5, "  2. DOS                    ", choice == 2),
+                ] {
+                    machine.screen.at(
+                        0,
+                        row,
+                        text,
+                        if selected { 0 } else { 7 },
+                        if selected { 7 } else { 0 },
+                    );
+                }
                 if choice == 1 {
                     machine.boot(Mode::Windows);
                 }
             }
         }
         if now >= next_action && machine.activity == Activity::Shell && boot_menu.is_none() {
+            boot_key_wait = false;
             // Execute runs of immediate drawing actions atomically; only explicit
             // delays yield.
             for _ in 0..4096 {
@@ -342,9 +377,10 @@ fn run() -> Result<(), String> {
                 };
                 match action {
                     Action::BootMenu(ms) => {
+                        boot_key_seen = false;
                         let duration = machine::scaled_delay(ms, machine.warp);
                         if !duration.is_zero() {
-                            boot_menu = Some((now + duration, 2));
+                            boot_menu = Some((now + duration, duration, 2));
                             break;
                         }
                     }
@@ -360,6 +396,14 @@ fn run() -> Result<(), String> {
                     Action::Delay(ms) => {
                         let d = machine::scaled_delay(ms, machine.warp);
                         if !d.is_zero() {
+                            next_action = now + d;
+                            break;
+                        }
+                    }
+                    Action::BootKeyDelay(ms) => {
+                        let d = machine::scaled_delay(ms, machine.warp);
+                        if !boot_key_seen && !d.is_zero() {
+                            boot_key_wait = true;
                             next_action = now + d;
                             break;
                         }
@@ -573,28 +617,25 @@ fn run() -> Result<(), String> {
             );
         } else {
             let mut shown = machine.screen.clone();
-            if let Some((deadline, choice)) = boot_menu {
+            if let Some((deadline, duration, choice)) = boot_menu {
+                // bootDOSOnce 0x1000c0888..0x1000c0b18 and showChoice
+                // 0x1000c13e0: 1-based rows 5, 6 and 24; padded 28-cell choices.
+                shown.at(0, 23, "  Choice:         Remaining:", 7, 0);
+                shown.at(10, 23, &choice.to_string(), 7, 0);
+                let remaining = deadline.saturating_duration_since(now).as_nanos();
+                let seconds = (remaining * 6).saturating_sub(1) / duration.as_nanos();
+                shown.at(28, 23, &format!("{seconds:02}"), 7, 0);
                 shown.at(
-                    2,
-                    7,
-                    &format!(
-                        "Choice: {choice}       Remaining: {:02}",
-                        deadline.saturating_duration_since(now).as_secs() + 1
-                    ),
-                    7,
                     0,
-                );
-                shown.at(
-                    2,
-                    2,
-                    "1. Windows 95",
+                    4,
+                    "  1. Windows 95             ",
                     if choice == 1 { 0 } else { 7 },
                     if choice == 1 { 7 } else { 0 },
                 );
                 shown.at(
-                    2,
-                    3,
-                    "2. DOS       ",
+                    0,
+                    5,
+                    "  2. DOS                    ",
                     if choice == 2 { 0 } else { 7 },
                     if choice == 2 { 7 } else { 0 },
                 );

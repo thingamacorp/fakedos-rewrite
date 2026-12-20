@@ -37,6 +37,8 @@ pub enum Action {
     Write(String),
     Clear,
     Delay(u64),
+    /// The two keyboard-interruptible waits at bootDOSOnce 0x1000c1129..0x1000c1247.
+    BootKeyDelay(u64),
     Color(u8, u8),
     At(usize, usize, String, u8, u8),
     Sound(String),
@@ -266,20 +268,20 @@ impl Machine {
                 self.delay(800);
                 self.queue.push_back(Action::Clear);
                 self.line("Microsoft Windows 95 Startup Menu");
+                self.line("─────────────────────────────────");
                 self.line("");
-                self.line("  1. Windows 95");
-                self.line("  2. DOS");
                 self.line("");
-                self.line("  Choice: 2");
-                self.queue.push_back(Action::BootMenu(5000));
+                // 0x1000c0a5d..0x1000c1038: displays 05 through 00,
+                // each for twenty warp-scaled 50 ms iterations.
+                self.queue.push_back(Action::BootMenu(6000));
                 // bootDOSOnce 0x1000c1129..0x1000c132e: the DOS path waits
                 // up to 2 s before clearing, then up to 2 s before its F-key
                 // hint. The original permits keypresses to interrupt these waits.
-                self.delay(2000);
+                self.queue.push_back(Action::BootKeyDelay(2000));
                 self.queue.push_back(Action::Clear);
                 self.line("");
                 self.line("");
-                self.delay(2000);
+                self.queue.push_back(Action::BootKeyDelay(2000));
                 self.line("F5= Safety Mode  Shift+F5=DOS-Prompt    Shift+F8=Single Step Mode [N]");
                 self.delay(1000);
                 self.line("Keyboard driver loaded.");
@@ -1238,12 +1240,19 @@ impl Machine {
             }
             "APT" | "APT-GET" => {
                 let operation = arg.split_whitespace().next().unwrap_or("");
+                if operation == "remove" {
+                    // unix apt handler: bounded UnixTrace probes for both aliases,
+                    // including missing, multiple and option-like package names.
+                    let package = arg.trim_start().strip_prefix(operation).unwrap().trim();
+                    self.line("Reading package lists... Done");
+                    self.line("Building dependency tree... Done");
+                    self.line("Reading state information... Done");
+                    self.line(format!("E: Unable to locate package {package}"));
+                    return;
+                }
                 // Known operations without complete traces remain unimplemented;
                 // this is a placeholder, not an observed original response.
-                if matches!(
-                    operation,
-                    "update" | "install" | "remove" | "list" | "upgrade"
-                ) {
+                if matches!(operation, "update" | "install" | "list" | "upgrade") {
                     self.line(format!("bash: {}: command not found", cmd.to_lowercase()));
                     return;
                 }
@@ -1461,11 +1470,16 @@ mod tests {
         let mut m = machine();
         m.boot(Mode::Dos);
         let actions: Vec<_> = m.queue.iter().collect();
-        let menu = actions.iter().position(|a| matches!(a, Action::BootMenu(_))).unwrap();
-        assert!(matches!(actions[menu + 1], Action::Delay(2000)));
+        let menu = actions
+            .iter()
+            .position(|a| matches!(a, Action::BootMenu(_)))
+            .unwrap();
+        assert!(matches!(actions[menu + 1], Action::BootKeyDelay(2000)));
         assert!(matches!(actions[menu + 2], Action::Clear));
-        assert!(matches!(actions[menu + 5], Action::Delay(2000)));
-        assert!(matches!(actions[menu + 6], Action::Line(s) if s == "F5= Safety Mode  Shift+F5=DOS-Prompt    Shift+F8=Single Step Mode [N]"));
+        assert!(matches!(actions[menu + 5], Action::BootKeyDelay(2000)));
+        assert!(
+            matches!(actions[menu + 6], Action::Line(s) if s == "F5= Safety Mode  Shift+F5=DOS-Prompt    Shift+F8=Single Step Mode [N]")
+        );
         assert!(matches!(actions[menu + 7], Action::Delay(1000)));
         assert!(matches!(actions[menu + 8], Action::Line(s) if s == "Keyboard driver loaded."));
         assert!(matches!(actions[menu + 9], Action::Delay(1000)));
@@ -1594,6 +1608,26 @@ mod tests {
             linux_output(&mut m, "apt bogus extra"),
             ["E: Invalid operation bogus"]
         );
+    }
+    #[test]
+    fn linux_apt_remove_replays_recovered_response() {
+        let mut m = machine();
+        for (command, package) in [
+            ("apt remove", ""),
+            ("apt remove bash", "bash"),
+            ("apt-get remove  curl   vim", "curl   vim"),
+            ("apt remove -y curl", "-y curl"),
+        ] {
+            assert_eq!(
+                linux_output(&mut m, command),
+                [
+                    "Reading package lists... Done".to_string(),
+                    "Building dependency tree... Done".to_string(),
+                    "Reading state information... Done".to_string(),
+                    format!("E: Unable to locate package {package}"),
+                ]
+            );
+        }
     }
     #[test]
     fn linux_fixed_responses_match_recovered_traces() {

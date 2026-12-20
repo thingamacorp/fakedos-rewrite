@@ -20,6 +20,7 @@ pub enum Key {
 pub struct Activities {
     pub ticks: u64,
     pub score: u32,
+    lines: u32,
     pub snake: VecDeque<(i32, i32)>,
     direction: (i32, i32),
     food: (i32, i32),
@@ -116,6 +117,7 @@ impl Activities {
         Self {
             ticks: 0,
             score: 0,
+            lines: 0,
             snake: VecDeque::from([(15, 12), (14, 12), (13, 12)]),
             direction: (1, 0),
             food: (24, 12),
@@ -177,7 +179,16 @@ impl Activities {
                 .map(|r| r.to_vec())
                 .collect();
             let removed = 20 - rows.len();
-            self.score += (removed * 100) as u32;
+            // faketrisLineScore 0x100073210; cmdFaketris updates level after scoring.
+            let level = self.lines / 10 + 1;
+            self.score += match removed {
+                1 => 100,
+                2 => 300,
+                3 => 500,
+                4 => 800,
+                _ => 0,
+            } * level;
+            self.lines += removed as u32;
             for _ in 0..removed {
                 rows.insert(0, vec![0; 10]);
             }
@@ -292,7 +303,8 @@ impl Activities {
                 for s in &mut self.shots {
                     s.1 -= 5;
                 }
-                self.shots.retain(|s| s.1 > 20);
+                // invUpdate 0x10006775c removes player bullets at y <= 15.
+                self.shots.retain(|s| s.1 > 15);
                 for s in &mut self.shots {
                     if let Some(i) = self.aliens.iter().position(|a| {
                         (a.0..a.0 + 12).contains(&s.0) && (a.1..a.1 + 8).contains(&s.1)
@@ -312,7 +324,14 @@ impl Activities {
                         }
                     }
                 }
-                if self.aliens.is_empty() || self.aliens.iter().any(|a| a.1 > 165) {
+                // invUpdate 0x10006785e advances to a fresh wave; invInitWave
+                // 0x10006bb10 resets the formation and clears player bullets.
+                if self.aliens.is_empty() {
+                    self.aliens = (0..5)
+                        .flat_map(|y| (0..11).map(move |x| (24 + x * 16, 32 + y * 14, y as u8)))
+                        .collect();
+                    self.shots.clear();
+                } else if self.aliens.iter().any(|a| a.1 > 165) {
                     self.over = true;
                 }
             }
@@ -546,8 +565,21 @@ const W95_START: [(&str, &str); 7] = [
 ];
 
 /// Hit rectangles (x, y, w, h) shared with the frontend; derived from the drawing code above.
-pub const W95_CLOSE_BOX: (i32, i32, i32, i32) = (165 + 310 - 21, 110 + 5, 16, 14);
+pub const W95_CLOSE_BOX: (i32, i32, i32, i32) = (40 + 310 - 21, 30 + 5, 16, 14);
 pub const GEM_CLOSE_BOX: (i32, i32, i32, i32) = (164, 75, 14, 12);
+// GemDeskIcon static array at 0x100187de0: label, drive letter, x, y.
+pub const GEM_DESK_ICONS: [(&str, Option<char>, i32, i32); 3] = [
+    ("FLOPPY DISK", Some('A'), 8, 28),
+    ("FLOPPY DISK", Some('B'), 8, 92),
+    ("TRASH", None, 8, 336),
+];
+/// GemSession.buttonPressed 0x10003cf00 tests the 32x32 artwork and 72x10 label separately.
+pub fn gem_desk_icon_at(x: i32, y: i32) -> Option<usize> {
+    GEM_DESK_ICONS.iter().position(|&(_, _, ix, iy)| {
+        ((ix + 20..ix + 52).contains(&x) && (iy..iy + 32).contains(&y))
+            || ((ix..ix + 72).contains(&x) && (iy + 33..iy + 43).contains(&y))
+    })
+}
 /// Shut Down row of the Start menu: last 32px row above the taskbar (y 419..451 on 640x480).
 pub const W95_SHUTDOWN_MIN_Y: i32 = 480 - 28 - 2 - 32;
 
@@ -661,11 +693,12 @@ fn w95_desktop(
 }
 
 /// Window chrome from W95Canvas.caption (caption bar height 18, active colour 4) and sunken
-/// client area. Size 310x222 is the My Computer rect constants at 0x1000a08fb (0x136 x 0xde);
-/// the on-screen position is a GUESS (centred above the taskbar).
+/// client area. My Computer is 310x222 (0x1000a08fb); openWindow 0x1000a2028
+/// places the first window at (40,30), cascading by 24 for additional windows.
+/// GUESS: this single-window approximation uses My Computer's size for every title.
 fn w95_window(frame: &mut Frame, font: &Font, title: &str) {
     let (w, h) = (310, 222);
-    let (x, y) = (165, 110);
+    let (x, y) = (40, 30);
     w95_raised(frame, x, y, w, h);
     frame.rect(x + 3, y + 3, w - 6, 18, W95[4]);
     frame.sprite(font, "myComputer16", x + 5, y + 4, 1);
@@ -691,7 +724,7 @@ fn w95_window(frame: &mut Frame, font: &Font, title: &str) {
 /// GemSession.renderScene 0x100042090: 640x400 monochrome canvas. Dither fill (0,20,640,380),
 /// menu bar fill(0,0,640,19,15) with titles from x=16, each (len+2)*8 wide, text at y=2
 /// (menus from gemMenus 0x100031f40: Desk, File, View, Options), 72x10 icon label boxes
-/// (drawIcon 0x10004fb90). Icon positions are GUESSES (GemDeskIcon table not decoded).
+/// (drawIcon 0x10004fb90). Icon origins come from the GemDeskIcon static table.
 fn gem_desktop(frame: &mut Frame, font: &Font, window: Option<&str>, mouse: (i32, i32)) {
     let ui = font.face("gem");
     let font = &ui;
@@ -712,12 +745,17 @@ fn gem_desktop(frame: &mut Frame, font: &Font, window: Option<&str>, mouse: (i32
         frame.text(font, title, x + 8, 2, black);
         x += (title.len() as i32 + 2) * 8;
     }
-    for (i, label) in ["FLOPPY DISK", "HARD DISK", "TRASH"].iter().enumerate() {
-        let y = 40 + i as i32 * 80;
-        frame.rect(26, y, 32, 26, white);
-        frame.outline(26, y, 32, 26, black);
-        frame.rect(8, y + 30, 72, 10, white);
-        frame.text(font, label, 8, y + 31, black);
+    for &(label, drive, x, y) in &GEM_DESK_ICONS {
+        // GUESS: placeholder outline until the original GEM sprites are decoded.
+        frame.rect(x + 20, y, 32, 26, white);
+        frame.outline(x + 20, y, 32, 26, black);
+        if let Some(drive) = drive {
+            frame.text(font, &drive.to_string(), x + 32, y + 14, black);
+        }
+        frame.rect(x, y + 33, 72, 10, white);
+        // drawIcon uses the small face at x + (72 - (6 * character count - 1))/2.
+        let label_x = x + (72 - (6 * label.len() as i32 - 1)) / 2;
+        frame.text(font, label, label_x, y + 35, black);
     }
     if let Some(title) = window {
         let (x, y, w, h) = (160, 72, 440, 280);
@@ -1232,6 +1270,18 @@ pub fn turbo_ide() -> Screen {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gem_desktop_icon_hit_regions_follow_binary_rectangles() {
+        use super::gem_desk_icon_at;
+        assert_eq!(gem_desk_icon_at(28, 28), Some(0));
+        assert_eq!(gem_desk_icon_at(59, 59), Some(0));
+        assert_eq!(gem_desk_icon_at(60, 59), None);
+        assert_eq!(gem_desk_icon_at(8, 61), Some(0));
+        assert_eq!(gem_desk_icon_at(8, 71), None);
+        assert_eq!(gem_desk_icon_at(28, 92), Some(1));
+        assert_eq!(gem_desk_icon_at(28, 336), Some(2));
+        assert_eq!(gem_desk_icon_at(8, 200), None);
+    }
     use super::*;
     #[test]
     fn invaders_wave_and_single_shot_match_binary() {
@@ -1247,6 +1297,48 @@ mod tests {
         game.tick(Activity::Invaders);
         assert_eq!(game.score, 30);
         assert_eq!(game.aliens.len(), 54);
+    }
+    #[test]
+    fn faketris_line_score_uses_level_before_clear() {
+        let mut game = Activities::new();
+        game.lines = 9;
+        game.piece = 1;
+        game.px = 3;
+        game.py = 18;
+        for y in 18..20 {
+            for x in 0..10 {
+                if x != 4 && x != 5 {
+                    game.blocks[y * 10 + x] = 1;
+                }
+            }
+        }
+        game.drop();
+        assert_eq!(game.score, 300);
+        assert_eq!(game.lines, 11);
+        assert!(game.blocks.iter().all(|&cell| cell == 0));
+    }
+    #[test]
+    fn invaders_player_shot_expires_at_original_boundary() {
+        let mut game = Activities::new();
+        game.shots.push((0, 21));
+        game.tick(Activity::Invaders);
+        assert_eq!(game.shots, [(0, 16)]);
+        game.tick(Activity::Invaders);
+        assert!(game.shots.is_empty());
+    }
+    #[test]
+    fn invaders_cleared_wave_starts_new_formation() {
+        let mut game = Activities::new();
+        game.aliens.clear();
+        game.shots.push((0, 100));
+        game.score = 100;
+        game.tick(Activity::Invaders);
+        assert!(!game.over);
+        assert_eq!(game.aliens.len(), 55);
+        assert_eq!(game.aliens[0], (24, 32, 0));
+        assert_eq!(game.aliens[54], (184, 88, 4));
+        assert!(game.shots.is_empty());
+        assert_eq!(game.score, 100);
     }
     fn row(s: &Screen, r: usize) -> String {
         s.cells[(r - 1) * s.cols..r * s.cols]
