@@ -49,6 +49,7 @@ class Trace:
     def decode(self,a,b):
         if b>>60==0xe:return(a.to_bytes(8,"little")+b.to_bytes(8,"little"))[:(b>>56)&15].decode()
         if b>>60==8 and a>>60==0xd:return bytes(self.uc.mem_read((b&0x7fffffffffffffff)+32,a&0xfffffffffffffff)).decode()
+        if b>>60==8 and a>>60==1:return bytes(self.uc.mem_read((b&0x7fffffffffffffff)+32,a&0xfffffffffffffff)).decode()
         if (a,b)==(0,0):return ""
         raise ValueError(f"Unknown Swift string {a:x} {b:x}")
     def encode(self,s):

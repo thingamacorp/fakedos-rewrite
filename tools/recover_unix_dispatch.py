@@ -12,6 +12,10 @@ class UnixTrace(Trace):
         a,b=self.encode(command);c,d=self.encode(args)
         for r,v in [(UC_X86_REG_RDI,a),(UC_X86_REG_RSI,b),(UC_X86_REG_RDX,c),(UC_X86_REG_RCX,d),(UC_X86_REG_R8,0x200006000),(UC_X86_REG_R9,0x200007000)]:self.uc.reg_write(r,v)
         self.uc.mem_write(0x200006000,struct.pack("<QQ",*self.encode("/root")))
+        # DOSLogic's keyboard state and its empty pending-key array.
+        self.store(0x200000018,0x20000c000)
+        self.store(0x20000c010,0x20000d000)
+        self.store(0x20000c020,0x20000e000)
         self.store(self.reg(UC_X86_REG_RSP)+8,0x200008000)
         import re
         import os
@@ -25,6 +29,31 @@ class UnixTrace(Trace):
         instruction=next(self.md.disasm(bytes(uc.mem_read(address,size)),address))
         if instruction.mnemonic=="call":
             name=self.calls.get(address,"")
+            if address == 0x10005860b:
+                # CharacterSet value-witness destroy; our value has no resources.
+                uc.reg_write(UC_X86_REG_RIP,address+size);return
+            if "SGsE4next10upperBound" in name:
+                uc.reg_write(UC_X86_REG_RAX,0);uc.reg_write(UC_X86_REG_RIP,address+size);return
+            if "SaySSGSayxGSKsWl" in name:
+                uc.reg_write(UC_X86_REG_RAX,0x200009000);uc.reg_write(UC_X86_REG_RIP,address+size);return
+            if "DOSScreenC5writeyySSF" in name:
+                self.event("write",text=self.decode(self.reg(UC_X86_REG_RDI),self.reg(UC_X86_REG_RSI)));uc.reg_write(UC_X86_REG_RIP,address+size);return
+            if "_ArrayBufferV20_consumeAndCreateNew" in name:
+                old=self.reg(UC_X86_REG_RCX);count=self.words(old+16)[0]
+                p=self.heap;self.heap+=4096;self.store(p+16,count);self.store(p+24,64)
+                if count:uc.mem_write(p+32,bytes(uc.mem_read(old+32,count*16)))
+                uc.reg_write(UC_X86_REG_RAX,p);uc.reg_write(UC_X86_REG_RIP,address+size);return
+            if "E6joined9separator" in name:
+                p=self.words(self.reg(UC_X86_REG_R13))[0];count=self.words(p+16)[0]
+                sep=self.decode(self.reg(UC_X86_REG_RDI),self.reg(UC_X86_REG_RSI))
+                self.return_string(sep.join(self.decode(*self.words(p+32+i*16)) for i in range(count)))
+                uc.reg_write(UC_X86_REG_RIP,address+size);return
+            if "CustomStringConvertibleP11description" in name:
+                self.return_string(str(self.words(self.reg(UC_X86_REG_R13))[0]));uc.reg_write(UC_X86_REG_RIP,address+size);return
+            if "SS10FoundationE6format" in name:
+                fmt=self.decode(self.reg(UC_X86_REG_RDI),self.reg(UC_X86_REG_RSI))
+                value=self.words(self.reg(UC_X86_REG_RDX)+32)[0]
+                self.return_string(fmt % value);uc.reg_write(UC_X86_REG_RIP,address+size);return
             if "VMa" in name:
                 p=0x200009000;self.store(p-8,p+0x100);self.store(p+0x100+0x40,0)
                 uc.reg_write(UC_X86_REG_RAX,p);uc.reg_write(UC_X86_REG_RIP,address+size);return

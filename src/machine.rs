@@ -8,6 +8,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "apt_rows.rs"]
+mod apt_rows;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Dos,
@@ -1240,6 +1243,30 @@ impl Machine {
             }
             "APT" | "APT-GET" => {
                 let operation = arg.split_whitespace().next().unwrap_or("");
+                if operation == "update" {
+                    // 0x100058480: each line is followed by a random 80..250ms delay.
+                    for row in apt_rows::UPDATE {
+                        self.line(*row);
+                        // Fixed lower bound is a deterministic approximation of the random delay.
+                        self.delay(80);
+                    }
+                    return;
+                }
+                if operation == "list" {
+                    // 0x100058b70 tests substring containment, upgradable first.
+                    self.line("Listing... Done");
+                    if arg.contains("--upgradable") {
+                        for row in apt_rows::UPGRADABLE { self.line(*row); }
+                    } else if arg.contains("--installed") {
+                        for row in apt_rows::INSTALLED {
+                            self.line(*row);
+                            self.delay(15);
+                        }
+                    } else {
+                        self.line("(showing 50000+ packages — use --installed or --upgradable)");
+                    }
+                    return;
+                }
                 if operation == "remove" {
                     // unix apt handler: bounded UnixTrace probes for both aliases,
                     // including missing, multiple and option-like package names.
@@ -1608,6 +1635,22 @@ mod tests {
             linux_output(&mut m, "apt bogus extra"),
             ["E: Invalid operation bogus"]
         );
+    }
+    #[test]
+    fn linux_apt_update_and_list_match_traces() {
+        let mut m = machine();
+        assert_eq!(linux_output(&mut m, "apt update"), apt_rows::UPDATE);
+        assert_eq!(linux_output(&mut m, "apt-get update -y"), apt_rows::UPDATE);
+        assert_eq!(linux_output(&mut m, "apt list"), [
+            "Listing... Done",
+            "(showing 50000+ packages — use --installed or --upgradable)",
+        ]);
+        let mut installed = vec!["Listing... Done"];
+        installed.extend_from_slice(apt_rows::INSTALLED);
+        assert_eq!(linux_output(&mut m, "apt list --installed"), installed);
+        let mut upgradable = vec!["Listing... Done"];
+        upgradable.extend_from_slice(apt_rows::UPGRADABLE);
+        assert_eq!(linux_output(&mut m, "apt list --installed --upgradable"), upgradable);
     }
     #[test]
     fn linux_apt_remove_replays_recovered_response() {
