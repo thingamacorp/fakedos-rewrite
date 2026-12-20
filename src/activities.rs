@@ -30,7 +30,7 @@ pub struct Activities {
     py: i32,
     ship: i32,
     shots: Vec<(i32, i32)>,
-    aliens: Vec<(i32, i32)>,
+    aliens: Vec<(i32, i32, u8)>,
     pub over: bool,
     seed: u64,
 }
@@ -43,6 +43,69 @@ const SHAPES: [[(i32, i32); 4]; 7] = [
     [(0, 0), (0, 1), (1, 1), (2, 1)],
     [(2, 0), (0, 1), (1, 1), (2, 1)],
 ];
+// 0xff is transparent; the other bytes are VGA palette indices. Static arrays at
+// 0x10018a538, 0x10018a428, 0x10018a318 and 0x10018a148 respectively.
+const INVADER_A: [&str; 8] = [
+    "....bbbb....",
+    "..bbbbbbbb..",
+    ".bb0bbbb0bb.",
+    ".bbbbbbbbbb.",
+    "...b.bb.b...",
+    "..b..bb..b..",
+    ".b..b..b..b.",
+    "............",
+];
+const INVADER_B: [&str; 8] = [
+    "...a....a...",
+    "....a..a....",
+    "...aaaaaa...",
+    "..aa0aa0aa..",
+    ".aaaaaaaaaa.",
+    ".a.aaaaaa.a.",
+    ".a.a....a.a.",
+    "....aaaa....",
+];
+const INVADER_C: [&str; 8] = [
+    "....eeee....",
+    "...eeeeee...",
+    "..ee0ee0ee..",
+    "..eeeeeeee..",
+    "...e....e...",
+    "..e.e..e.e..",
+    ".e........e.",
+    "............",
+];
+const INVADER_PLAYER: [&str; 8] = [
+    "......aa......",
+    "......aa......",
+    "...aaaaaaaa...",
+    "..aaaaaaaaaa..",
+    ".aaaaaaaaaaaa.",
+    ".aaaaaaaaaaaa.",
+    ".aaaaaaaaaaaa.",
+    ".aaaaaaaaaaaa.",
+];
+
+fn invader_sprite(frame: &mut Frame, x: i32, y: i32, sprite: &[&str; 8]) {
+    for (dy, row) in sprite.iter().enumerate() {
+        for (dx, byte) in row.bytes().enumerate() {
+            let color = match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                _ => None,
+            };
+            if let Some(color) = color {
+                frame.rect(
+                    (x + dx as i32) * 2,
+                    (y + dy as i32) * 2,
+                    2,
+                    2,
+                    PALETTE[color as usize],
+                );
+            }
+        }
+    }
+}
 impl Default for Activities {
     fn default() -> Self {
         Self::new()
@@ -61,10 +124,10 @@ impl Activities {
             rotation: 0,
             px: 3,
             py: 0,
-            ship: 300,
+            ship: 153,
             shots: Vec::new(),
             aliens: (0..5)
-                .flat_map(|y| (0..10).map(move |x| (80 + x * 42, 60 + y * 24)))
+                .flat_map(|y| (0..11).map(move |x| (24 + x * 16, 32 + y * 14, y as u8)))
                 .collect(),
             over: false,
             seed: 19912026,
@@ -174,9 +237,10 @@ impl Activities {
                 _ => {}
             },
             Activity::Invaders => match key {
-                Key::Left => self.ship = (self.ship - 12).max(10),
-                Key::Right => self.ship = (self.ship + 12).min(610),
-                Key::Space => self.shots.push((self.ship + 8, 350)),
+                // Movement step and bounds remain GUESSES; coordinates are 320x200 pixels.
+                Key::Left => self.ship = (self.ship - 6).max(0),
+                Key::Right => self.ship = (self.ship + 6).min(306),
+                Key::Space if self.shots.is_empty() => self.shots.push((self.ship + 7, 176)),
                 _ => {}
             },
             Activity::Landmark if self.ticks < 120 => self.ticks = 120,
@@ -226,18 +290,17 @@ impl Activities {
             Activity::Tetris if self.ticks % 25 == 0 => self.drop(),
             Activity::Invaders => {
                 for s in &mut self.shots {
-                    s.1 -= 7;
+                    s.1 -= 5;
                 }
                 self.shots.retain(|s| s.1 > 20);
                 for s in &mut self.shots {
-                    if let Some(i) = self
-                        .aliens
-                        .iter()
-                        .position(|a| (a.0 - s.0).abs() < 15 && (a.1 - s.1).abs() < 12)
-                    {
-                        self.aliens.remove(i);
+                    if let Some(i) = self.aliens.iter().position(|a| {
+                        (a.0..a.0 + 12).contains(&s.0) && (a.1..a.1 + 8).contains(&s.1)
+                    }) {
+                        let (_, _, row) = self.aliens.remove(i);
                         s.1 = -100;
-                        self.score += 10;
+                        // invInitWave's row score table at 0x10018a688.
+                        self.score += [30, 20, 20, 10, 10][row as usize];
                     }
                 }
                 if self.ticks % 30 == 0 {
@@ -249,7 +312,7 @@ impl Activities {
                         }
                     }
                 }
-                if self.aliens.is_empty() || self.aliens.iter().any(|a| a.1 > 330) {
+                if self.aliens.is_empty() || self.aliens.iter().any(|a| a.1 > 165) {
                     self.over = true;
                 }
             }
@@ -352,7 +415,6 @@ impl Activities {
     pub fn render(&self, activity: Activity, frame: &mut Frame, font: &Font) {
         let white = PALETTE[15];
         let yellow = PALETTE[14];
-        let cyan = PALETTE[11];
         frame.clear(PALETTE[1]);
         match activity {
             Activity::Landmark => {
@@ -385,6 +447,7 @@ impl Activities {
             Activity::Tetris => frame.screen(font, &self.tetris_screen(), false, false),
             Activity::Invaders => {
                 frame.clear([0, 0, 0]);
+                // HUD is still a GUESS; sprites and 320x200 geometry are from the binary.
                 frame.text(
                     font,
                     &format!("FAKE INVADERS     SCORE {:06}", self.score),
@@ -392,13 +455,20 @@ impl Activities {
                     8,
                     white,
                 );
-                for &(x, y) in &self.aliens {
-                    frame.text(font, "╔╦╗", x, y, PALETTE[10]);
+                for &(x, y, row) in &self.aliens {
+                    let sprite = if row == 0 {
+                        &INVADER_A
+                    } else if row < 3 {
+                        &INVADER_B
+                    } else {
+                        &INVADER_C
+                    };
+                    invader_sprite(frame, x, y, sprite);
                 }
-                frame.rect(self.ship, 356, 24, 8, cyan);
-                frame.rect(self.ship + 8, 348, 8, 8, cyan);
+                invader_sprite(frame, self.ship, 180, &INVADER_PLAYER);
+                frame.rect(0, 380, 640, 2, PALETTE[10]);
                 for &(x, y) in &self.shots {
-                    frame.rect(x, y, 2, 8, yellow);
+                    frame.rect(x * 2, y * 2, 2, 8, yellow); // bullet height/colour GUESSES
                 }
             }
             Activity::Turbo => frame.screen(font, &turbo_ide(), false, false),
@@ -513,9 +583,38 @@ fn w95_desktop(
     for (i, (label, sprite)) in W95_ICONS.iter().enumerate() {
         let y = i as i32 * 75 + 6;
         frame.sprite(font, sprite, 23, y, 1);
-        // Labels are centred on x=39 and wrapped at 70px; second-line wrapping is not reproduced.
-        let width: i32 = label.chars().map(|c| if c == ' ' { 4 } else { 6 }).sum();
-        frame.text(font, label, 39 - width / 2, y + 35, W95[15]);
+        // GUESS: wrap between words at 70px with 11px line spacing, pending original label analysis.
+        let mut line = String::new();
+        let mut line_y = y + 35;
+        for word in label.split_whitespace() {
+            let candidate = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if !line.is_empty() && font.text_width(&candidate) > 70 {
+                frame.text(
+                    font,
+                    &line,
+                    39 - font.text_width(&line) / 2,
+                    line_y,
+                    W95[15],
+                );
+                line_y += 11;
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        frame.text(
+            font,
+            &line,
+            39 - font.text_width(&line) / 2,
+            line_y,
+            W95[15],
+        );
     }
     if let Some(title) = window {
         w95_window(frame, font, title);
@@ -1134,6 +1233,21 @@ pub fn turbo_ide() -> Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invaders_wave_and_single_shot_match_binary() {
+        let mut game = Activities::new();
+        assert_eq!(game.aliens.len(), 55);
+        assert_eq!(game.aliens[0], (24, 32, 0));
+        assert_eq!(game.aliens[54], (184, 88, 4));
+        assert_eq!(game.ship, 153);
+        game.key(Activity::Invaders, Key::Space);
+        game.key(Activity::Invaders, Key::Space);
+        assert_eq!(game.shots, [(160, 176)]);
+        game.shots[0] = (24, 37);
+        game.tick(Activity::Invaders);
+        assert_eq!(game.score, 30);
+        assert_eq!(game.aliens.len(), 54);
+    }
     fn row(s: &Screen, r: usize) -> String {
         s.cells[(r - 1) * s.cols..r * s.cols]
             .iter()

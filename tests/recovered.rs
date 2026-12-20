@@ -344,6 +344,20 @@ fn windows95_desktop_matches_recovered_geometry() {
     assert_eq!(px(&f, 4, 470), [192, 192, 192]); // Start button face (clear of flag16 and text)
     assert_eq!(px(&f, 2, 456), [255, 255, 255]); // raised bevel (2,456,54,22)
     assert_eq!(px(&f, 573, 456), [128, 128, 128]); // thinSunken clock well
+                                                   // The long icon caption must be fully on-screen and rendered on two lines.
+    let ui = font.face("windows");
+    let mut label = Frame::new(640, 480);
+    label.clear([0, 128, 128]);
+    for (text, y) in [("Network", 116), ("Neighborhood", 127)] {
+        let width = ui.text_width(text);
+        assert!(width <= 78, "{text} would extend past the left edge");
+        label.text(&ui, text, 39 - width / 2, y, [255, 255, 255]);
+    }
+    for y in 116..138 {
+        for x in 0..80 {
+            assert_eq!(px(&f, x, y), px(&label, x, y), "caption pixel at {x},{y}");
+        }
+    }
     activities::desktop(Mode::Windows, &mut f, &font, true, None, (600, 300));
     assert_eq!(px(&f, 100, 440), [192, 192, 192]); // Start menu panel above the taskbar
 }
@@ -365,5 +379,8 @@ fn gem_and_ql_render_without_panicking() {
     q.ql_screen(&font, &s, true);
     assert_eq!(px(&q, 100, 100), [255, 255, 255]); // window #2 paper 7
     assert_eq!(px(&q, 400, 100), [255, 0, 0]); // window #1 paper 2
+    assert_eq!(px(&q, 257, 100), [255, 255, 255]); // border is two pixels wide
+    assert_eq!(px(&q, 258, 100), [255, 0, 0]); // first interior pixel
+    assert_eq!(px(&q, 400, 201), [255, 255, 255]); // one-pixel bottom border
     assert_eq!(px(&q, 400, 240), [0, 0, 0]); // console paper 0
 }

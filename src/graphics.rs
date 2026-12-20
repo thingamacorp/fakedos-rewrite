@@ -97,6 +97,26 @@ impl Font {
     pub fn sprite(&self, name: &str) -> Option<&Sprite> {
         self.sprites.get(name)
     }
+    /// Advance used by `text` for the currently selected recovered face.
+    pub fn text_width(&self, text: &str) -> i32 {
+        let Some(table) = self.active_face.and_then(|face| self.faces.get(face)) else {
+            return text.chars().count() as i32 * 8;
+        };
+        text.chars()
+            .map(|ch| {
+                let ch = if matches!(self.active_face, Some("c64" | "gem")) {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch
+                };
+                table
+                    .get(&ch.to_string())
+                    .or_else(|| table.get("?"))
+                    .map(|rows| rows.iter().map(String::len).max().unwrap_or(5) as i32 + 1)
+                    .unwrap_or(8)
+            })
+            .sum()
+    }
     fn code(&self, ch: char) -> usize {
         *self.lookup.get(&ch).unwrap_or(&63)
     }
@@ -322,9 +342,10 @@ impl Frame {
     }
     /// QLSession windows, constructor 0x10007a7b0 (x,y,w,h on the 512x256 canvas) and colours set in
     /// startSuperBasic 0x100074370 (paper,ink): ch0 console (0,206,512,50) 0/4, ch1 (256,0,256,202)
-    /// 2/7, ch2 (0,0,256,202) 7/2; ch1/ch2 have a 1px border of colour 7. QL colour numbers:
-    /// 0 black,1 blue,2 red,3 magenta,4 green,5 cyan,6 yellow,7 white. Which window is #1 vs #2 and
-    /// the border colour per window are GUESSES. Our Screen holds a single text grid, so the console
+    /// 2/7, ch2 (0,0,256,202) 7/2; ch1/ch2 have border width 1, colour 7. drawBorder 0x10011df80
+    /// and cls 0x10011e1e0 use two horizontal pixels per border unit and one vertical pixel.
+    /// startSuperBasic 0x10007445e initializes the windows in ch0, ch1, ch2 order. QL colours:
+    /// 0 black,1 blue,2 red,3 magenta,4 green,5 cyan,6 yellow,7 white. Our Screen holds a single text grid, so the console
     /// shows its most recent five 85-column lines (the real console is 5 rows high).
     pub fn ql_screen(&mut self, font: &Font, screen: &Screen, blink: bool) {
         const QL: [[u8; 3]; 8] = [
@@ -339,7 +360,10 @@ impl Frame {
         ];
         self.clear(QL[0]);
         self.rect(256, 0, 256, 202, QL[2]);
-        self.outline(256, 0, 256, 202, QL[7]);
+        self.rect(256, 0, 2, 202, QL[7]);
+        self.rect(510, 0, 2, 202, QL[7]);
+        self.rect(256, 0, 256, 1, QL[7]);
+        self.rect(256, 201, 256, 1, QL[7]);
         self.rect(0, 0, 256, 202, QL[7]);
         let last = screen.y.min(screen.rows - 1);
         let first = (last + 1).saturating_sub(5);
