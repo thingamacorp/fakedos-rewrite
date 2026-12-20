@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
-# Cross-build fakedos.exe (x86_64-pc-windows-gnu) on Linux, offline, using only
-# what is already installed:
-#   * llvm-mingw + SDL3 mingw dev files under research/local/tools (read-only)
-#   * the pinned nightly's rust-src, because no prebuilt
-#     x86_64-pc-windows-gnu standard library is installed (only
-#     x86_64-pc-windows-msvc, which would need MSVC import libraries that are
-#     not available), so std is built from source with -Zbuild-std.
+# Cross-build fakedos.exe (x86_64-pc-windows-gnu) on Linux. Needs llvm-mingw,
+# the SDL3 MinGW development package and a nightly toolchain with rust-src
+# (std is built from source with -Zbuild-std).
+#
+#   LLVM_MINGW      llvm-mingw directory
+#   SDL3_MINGW      the x86_64-w64-mingw32 directory of SDL3-devel-*-mingw
+#   FAKEDOS_NIGHTLY toolchain name (default: nightly)
+#
 # Output: dist/windows/fakedos.exe plus SDL3.dll next to it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
-nightly=${FAKEDOS_NIGHTLY:-nightly-2026-09-05}
+nightly=${FAKEDOS_NIGHTLY:-nightly}
 tools="$PWD/research/local/tools"
-toolchain="$tools/llvm-mingw-20261104-msvcrt-ubuntu-22.04-x86_64"
-sdl="$tools/SDL3-3.4.18/x86_64-w64-mingw32"
+toolchain=${LLVM_MINGW:-$(find "$tools" -maxdepth 1 -type d -name 'llvm-mingw-*' 2>/dev/null | head -n1)}
+sdl=${SDL3_MINGW:-$(find "$tools" -maxdepth 2 -type d -path '*/SDL3-*/x86_64-w64-mingw32' 2>/dev/null | head -n1)}
 for p in "$toolchain/bin/x86_64-w64-mingw32-clang" "$sdl/lib/pkgconfig/sdl3.pc" "$sdl/bin/SDL3.dll"; do
     [[ -e "$p" ]] || { echo "missing $p" >&2; exit 1; }
 done
 # Rust's windows-gnu standard library expects GCC archive names. LLVM's
 # equivalent unwinder and builtins provide these implementations. The links are
-# created under target/ because research/local is read-only.
+# created under target/.
 compat="$PWD/target/windows-rust-compat"
 mkdir -p "$compat"
 ln -sf "$toolchain/x86_64-w64-mingw32/lib/libunwind.a" "$compat/libgcc_eh.a"
