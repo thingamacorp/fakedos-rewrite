@@ -21,9 +21,9 @@ pub struct Activities {
     pub ticks: u64,
     pub score: u32,
     lines: u32,
-    pub snake: VecDeque<(i32, i32)>,
+    pub trail: VecDeque<(i32, i32)>,
     direction: (i32, i32),
-    food: (i32, i32),
+    saver_screen: Option<Screen>,
     blocks: Vec<u8>,
     piece: usize,
     rotation: usize,
@@ -32,6 +32,12 @@ pub struct Activities {
     ship: i32,
     shots: Vec<(i32, i32)>,
     aliens: Vec<(i32, i32, u8)>,
+    inv_left: bool,
+    inv_right: bool,
+    inv_direction: i32,
+    inv_step_timer: u32,
+    inv_step_interval: u32,
+    inv_wave: u32,
     pub over: bool,
     seed: u64,
 }
@@ -118,9 +124,10 @@ impl Activities {
             ticks: 0,
             score: 0,
             lines: 0,
-            snake: VecDeque::from([(15, 12), (14, 12), (13, 12)]),
-            direction: (1, 0),
-            food: (24, 12),
+            // cmdRunsaver 0x1000c610a initializes five (1,1) positions, 1-based.
+            trail: VecDeque::from([(1, 1); 5]),
+            direction: (1, 1),
+            saver_screen: None,
             blocks: vec![0; 200],
             piece: 2,
             rotation: 0,
@@ -131,6 +138,12 @@ impl Activities {
             aliens: (0..5)
                 .flat_map(|y| (0..11).map(move |x| (24 + x * 16, 32 + y * 14, y as u8)))
                 .collect(),
+            inv_left: false,
+            inv_right: false,
+            inv_direction: 1,
+            inv_step_timer: 0,
+            inv_step_interval: 30,
+            inv_wave: 0,
             over: false,
             seed: 19912026,
         }
@@ -140,6 +153,18 @@ impl Activities {
         self.seed ^= self.seed >> 7;
         self.seed ^= self.seed << 17;
         self.seed
+    }
+    pub fn start_saver(&mut self, screen: &Screen) {
+        let mut snapshot = screen.clone();
+        snapshot.cursor = false;
+        self.saver_screen = Some(snapshot);
+    }
+    fn saver_cell(&mut self, (x, y): (i32, i32), ch: char, fg: u8) {
+        if let Some(s) = &mut self.saver_screen {
+            if x >= 1 && y >= 1 && (x as usize) <= s.cols && (y as usize) <= s.rows {
+                put(s, x as usize, y as usize, &ch.to_string(), fg, 0);
+            }
+        }
     }
     fn shape(&self, rotation: usize) -> Vec<(i32, i32)> {
         SHAPES[self.piece]
@@ -210,17 +235,9 @@ impl Activities {
             return matches!(key, Key::Enter | Key::Space);
         }
         match activity {
-            Activity::Snake => {
-                let d = match key {
-                    Key::Left => (-1, 0),
-                    Key::Right => (1, 0),
-                    Key::Up => (0, -1),
-                    Key::Down => (0, 1),
-                    _ => (0, 0),
-                };
-                if d != (0, 0) && d != (-self.direction.0, -self.direction.1) {
-                    self.direction = d;
-                }
+            Activity::Saver => {
+                // cmdRunsaver exits on any queued key, not just escape.
+                return true;
             }
             Activity::Tetris => match key {
                 Key::Left => {
@@ -248,9 +265,8 @@ impl Activities {
                 _ => {}
             },
             Activity::Invaders => match key {
-                // Movement step and bounds remain GUESSES; coordinates are 320x200 pixels.
-                Key::Left => self.ship = (self.ship - 6).max(0),
-                Key::Right => self.ship = (self.ship + 6).min(306),
+                Key::Left => self.inv_left = true,
+                Key::Right => self.inv_right = true,
                 Key::Space if self.shots.is_empty() => self.shots.push((self.ship + 7, 176)),
                 _ => {}
             },
@@ -264,42 +280,57 @@ impl Activities {
         }
         false
     }
+    pub fn key_up(&mut self, key: Key) {
+        match key {
+            Key::Left => self.inv_left = false,
+            Key::Right => self.inv_right = false,
+            _ => {}
+        }
+    }
+    pub fn clear_held_keys(&mut self) {
+        self.inv_left = false;
+        self.inv_right = false;
+    }
     pub fn tick(&mut self, activity: Activity) {
         self.ticks += 1;
         if self.over {
             return;
         }
         match activity {
-            Activity::Snake if self.ticks % 7 == 0 => {
-                let head = self.snake[0];
-                let next = (head.0 + self.direction.0, head.1 + self.direction.1);
-                if next.0 < 1
-                    || next.0 >= 39
-                    || next.1 < 3
-                    || next.1 >= 24
-                    || self.snake.contains(&next)
-                {
-                    self.over = true;
-                } else {
-                    self.snake.push_front(next);
-                    if next == self.food {
-                        self.score += 10;
-                        loop {
-                            self.food = (
-                                (self.random() % 38) as i32 + 1,
-                                (self.random() % 21) as i32 + 3,
-                            );
-                            if !self.snake.contains(&self.food) {
-                                break;
-                            }
-                        }
+            // cmdRunsaver sleeps 0.05 seconds per step; frontend ticks at 60 Hz.
+            Activity::Saver if self.ticks % 3 == 0 => {
+                let tail = *self.trail.back().unwrap();
+                let head = self.trail[0];
+                self.saver_cell(tail, ' ', 7);
+                self.saver_cell(head, 'o', 7);
+                let (mut x, mut y) = (head.0 + self.direction.0, head.1 + self.direction.1);
+                let x_bounce = !(1..80).contains(&x);
+                if x_bounce {
+                    self.direction.0 = -self.direction.0;
+                    x = head.0 + self.direction.0;
+                }
+                let y_bounce = !(1..25).contains(&y);
+                if y_bounce {
+                    self.direction.1 = -self.direction.1;
+                    y = head.1 + self.direction.1;
+                }
+                if (x_bounce || y_bounce) && self.random() & 1 == 0 {
+                    // The original independently samples random bits; xorshift substitutes for Swift RNG.
+                    if self.random() & 1 == 0 {
+                        y = head.1;
                     } else {
-                        self.snake.pop_back();
+                        x = head.0;
                     }
                 }
+                self.trail.push_front((x, y));
+                self.trail.pop_back();
+                self.saver_cell((x, y), 'O', 15);
             }
             Activity::Tetris if self.ticks % 25 == 0 => self.drop(),
             Activity::Invaders => {
+                // invUpdate 0x10006760a: opposing held keys cancel.
+                self.ship =
+                    (self.ship + 3 * (self.inv_right as i32 - self.inv_left as i32)).clamp(8, 298);
                 for s in &mut self.shots {
                     s.1 -= 5;
                 }
@@ -313,15 +344,34 @@ impl Activities {
                         s.1 = -100;
                         // invInitWave's row score table at 0x10018a688.
                         self.score += [30, 20, 20, 10, 10][row as usize];
+                        // invResolveCollisions 0x10006a22b: each kill speeds
+                        // the current formation, down to a four-tick interval.
+                        self.inv_step_interval = self.inv_step_interval.saturating_sub(1).max(4);
                     }
                 }
-                if self.ticks % 30 == 0 {
-                    let d = if (self.ticks / 600) % 2 == 0 { 5 } else { -5 };
+                self.shots.retain(|s| s.1 > 15);
+                self.inv_step_timer += 1;
+                if self.inv_step_timer >= self.inv_step_interval {
+                    self.inv_step_timer = 0;
+                    // invStepSwarm 0x10006bcf0 uses live formation edges;
+                    // on reversal it descends instead of moving horizontally.
+                    let min_x = self.aliens.iter().map(|a| a.0).min().unwrap_or(0);
+                    let max_x = self.aliens.iter().map(|a| a.0 + 12).max().unwrap_or(0);
+                    let bounce = !self.aliens.is_empty()
+                        && ((self.inv_direction > 0 && max_x + 4 > 311)
+                            || (self.inv_direction < 0 && min_x - 4 <= 8));
                     for a in &mut self.aliens {
-                        a.0 += d;
-                        if self.ticks % 600 == 0 {
-                            a.1 += 12;
+                        if bounce {
+                            a.1 += 6;
+                        } else {
+                            a.0 += self.inv_direction * 4;
                         }
+                    }
+                    if bounce {
+                        self.inv_direction = -self.inv_direction;
+                    }
+                    if self.aliens.iter().any(|a| a.1 + 8 >= 180) {
+                        self.over = true;
                     }
                 }
                 // invUpdate 0x10006785e advances to a fresh wave; invInitWave
@@ -331,8 +381,10 @@ impl Activities {
                         .flat_map(|y| (0..11).map(move |x| (24 + x * 16, 32 + y * 14, y as u8)))
                         .collect();
                     self.shots.clear();
-                } else if self.aliens.iter().any(|a| a.1 > 165) {
-                    self.over = true;
+                    self.inv_wave += 1;
+                    self.inv_direction = 1;
+                    self.inv_step_timer = 0;
+                    self.inv_step_interval = 30u32.saturating_sub(4 * self.inv_wave).max(6);
                 }
             }
             _ => {}
@@ -342,7 +394,7 @@ impl Activities {
     /// DrawNext 0x100070640. Frame corners 0xc9/0xbb/0xc8/0xbc: col 30..51, rows 2..23; board cells
     /// are two 0xdb columns from col 31, rows 3..22; side panel at col 55 (SCORE r3, LEVEL r6,
     /// LINES r9, NEXT r12 with a 12x6 box r13..18); help text rows 20..24 in fg 8.
-    /// Piece colour mapping and the stat value columns are GUESSES.
+    /// Piece colour mapping is a GUESS. DrawStats writes each value left-aligned in ten columns.
     fn tetris_screen(&self) -> Screen {
         let mut s = filled(7, 0);
         put(&mut s, 34, 1, "F A K E   T E T R I S", 14, 0);
@@ -396,9 +448,18 @@ impl Activities {
             }
         }
         put(&mut s, 55, 3, "SCORE", 7, 0);
-        put(&mut s, 55, 4, &format!("{:>6}", self.score), 15, 0);
+        put(&mut s, 55, 4, &format!("{:<10}", self.score), 15, 0);
         put(&mut s, 55, 6, "LEVEL", 7, 0);
+        put(
+            &mut s,
+            55,
+            7,
+            &format!("{:<10}", self.lines / 10 + 1),
+            15,
+            0,
+        );
         put(&mut s, 55, 9, "LINES", 7, 0);
+        put(&mut s, 55, 10, &format!("{:<10}", self.lines), 15, 0);
         put(&mut s, 55, 12, "NEXT", 7, 0);
         put(
             &mut s,
@@ -448,20 +509,10 @@ impl Activities {
             Activity::Defrag => frame.screen(font, &defrag(self.ticks), false, false),
             Activity::Crash => frame.screen(font, &bluescreen(), false, false),
             Activity::Pentagon => frame.screen(font, &pentagon(), false, false),
-            Activity::Snake => {
-                frame.clear([0, 0, 0]);
-                frame.text(
-                    font,
-                    &format!("DOS SNAKE                 Score: {}", self.score),
-                    16,
-                    8,
-                    yellow,
-                );
-                frame.outline(8, 40, 624, 352, PALETTE[7]);
-                for &(x, y) in &self.snake {
-                    frame.rect(x * 16, y * 16, 14, 14, PALETTE[10]);
+            Activity::Saver => {
+                if let Some(s) = &self.saver_screen {
+                    frame.screen(font, s, false, false);
                 }
-                frame.rect(self.food.0 * 16, self.food.1 * 16, 12, 12, PALETTE[12]);
             }
             Activity::Tetris => frame.screen(font, &self.tetris_screen(), false, false),
             Activity::Invaders => {
@@ -579,6 +630,56 @@ pub fn gem_desk_icon_at(x: i32, y: i32) -> Option<usize> {
         ((ix + 20..ix + 52).contains(&x) && (iy..iy + 32).contains(&y))
             || ((ix..ix + 72).contains(&x) && (iy + 33..iy + 43).contains(&y))
     })
+}
+
+// Row strings recovered from gemArtFloppy (0x10004a350) and gemArtTrash
+// (0x10004a5c0). Spaces are transparent; dots and hashes are white and black.
+fn gem_icon_art(frame: &mut Frame, x: i32, y: i32, floppy: bool) {
+    let rows: Vec<&str> = if floppy {
+        let mut rows = vec![
+            "",
+            "  #########################",
+            "  #......#............#....#",
+            "  #......#.......####.#.....#",
+        ];
+        rows.extend(std::iter::repeat_n("  #......#.......####.#......#", 6));
+        rows.extend([
+            "  #......#............#......#",
+            "  #......##############......#",
+        ]);
+        rows.extend(std::iter::repeat_n("  #..........................#", 3));
+        rows.push("  #...####################...#");
+        rows.extend(std::iter::repeat_n("  #...#..................#...#", 10));
+        rows.extend(std::iter::repeat_n("  ###.#..................#...#", 3));
+        rows.extend([
+            "  #...#..................#...#",
+            "  ############################",
+        ]);
+        rows
+    } else {
+        let mut rows = vec![
+            "",
+            "            ########",
+            "            #......#",
+            "     ######################",
+            "     #....................#",
+            "     ######################",
+            "        ################",
+            "        #..............#",
+        ];
+        rows.extend(std::iter::repeat_n("        #..#...##...#..#", 20));
+        rows.extend(["        #..............#", "        ################"]);
+        rows
+    };
+    for (dy, row) in rows.iter().enumerate() {
+        for (dx, pixel) in row.bytes().enumerate() {
+            match pixel {
+                b'#' => frame.pixel(x + dx as i32, y + dy as i32, [0, 0, 0]),
+                b'.' => frame.pixel(x + dx as i32, y + dy as i32, [255, 255, 255]),
+                _ => {}
+            }
+        }
+    }
 }
 /// Shut Down row of the Start menu: last 32px row above the taskbar (y 419..451 on 640x480).
 pub const W95_SHUTDOWN_MIN_Y: i32 = 480 - 28 - 2 - 32;
@@ -746,9 +847,7 @@ fn gem_desktop(frame: &mut Frame, font: &Font, window: Option<&str>, mouse: (i32
         x += (title.len() as i32 + 2) * 8;
     }
     for &(label, drive, x, y) in &GEM_DESK_ICONS {
-        // GUESS: placeholder outline until the original GEM sprites are decoded.
-        frame.rect(x + 20, y, 32, 26, white);
-        frame.outline(x + 20, y, 32, 26, black);
+        gem_icon_art(frame, x + 20, y, drive.is_some());
         if let Some(drive) = drive {
             frame.text(font, &drive.to_string(), x + 32, y + 14, black);
         }
@@ -1282,6 +1381,18 @@ mod tests {
         assert_eq!(gem_desk_icon_at(28, 336), Some(2));
         assert_eq!(gem_desk_icon_at(8, 200), None);
     }
+
+    #[test]
+    fn gem_recovered_icon_pixels_preserve_transparency_and_rows() {
+        let mut frame = crate::graphics::Frame::new(64, 64);
+        frame.clear([12, 34, 56]);
+        super::gem_icon_art(&mut frame, 0, 0, true);
+        let pixel = |x: usize, y: usize| &frame.pixels[(y * 64 + x) * 4..][..3];
+        assert_eq!(pixel(0, 1), &[12, 34, 56]);
+        assert_eq!(pixel(2, 1), &[0, 0, 0]);
+        assert_eq!(pixel(3, 2), &[255, 255, 255]);
+        assert_eq!(pixel(2, 30), &[0, 0, 0]);
+    }
     use super::*;
     #[test]
     fn invaders_wave_and_single_shot_match_binary() {
@@ -1318,6 +1429,34 @@ mod tests {
         assert!(game.blocks.iter().all(|&cell| cell == 0));
     }
     #[test]
+    fn faketris_stats_show_left_aligned_values() {
+        let mut game = Activities::new();
+        game.score = 123;
+        game.lines = 21;
+        let s = game.tetris_screen();
+        let value = |r| row(&s, r).chars().skip(54).take(10).collect::<String>();
+        assert_eq!(value(4), "123       ");
+        assert_eq!(value(7), "3         ");
+        assert_eq!(value(10), "21        ");
+    }
+    #[test]
+    fn saver_moves_on_original_interval_and_any_key_exits() {
+        let mut game = Activities::new();
+        let mut screen = Screen::new(80, 25);
+        screen.at(10, 10, "KEEP", 3, 0);
+        game.start_saver(&screen);
+        game.tick(Activity::Saver);
+        game.tick(Activity::Saver);
+        assert_eq!(game.trail[0], (1, 1));
+        game.tick(Activity::Saver);
+        assert_eq!(game.trail[0], (2, 2));
+        let s = game.saver_screen.as_ref().unwrap();
+        assert_eq!((s.cells[81].ch, s.cells[81].fg), ('O', 15));
+        assert_eq!(s.cells[0].ch, 'o');
+        assert_eq!(screen.cells[0].ch, ' ');
+        assert!(game.key(Activity::Saver, Key::Other));
+    }
+    #[test]
     fn invaders_player_shot_expires_at_original_boundary() {
         let mut game = Activities::new();
         game.shots.push((0, 21));
@@ -1339,6 +1478,30 @@ mod tests {
         assert_eq!(game.aliens[54], (184, 88, 4));
         assert!(game.shots.is_empty());
         assert_eq!(game.score, 100);
+        assert_eq!(game.inv_step_interval, 26);
+    }
+    #[test]
+    fn invaders_held_movement_and_formation_boundaries() {
+        let mut game = Activities::new();
+        game.key(Activity::Invaders, Key::Left);
+        game.tick(Activity::Invaders);
+        assert_eq!(game.ship, 150);
+        game.key(Activity::Invaders, Key::Right);
+        game.tick(Activity::Invaders);
+        assert_eq!(game.ship, 150);
+        game.key_up(Key::Left);
+        game.tick(Activity::Invaders);
+        assert_eq!(game.ship, 153);
+        game.clear_held_keys();
+        game.ship = 8;
+        game.key(Activity::Invaders, Key::Left);
+        game.tick(Activity::Invaders);
+        assert_eq!(game.ship, 8);
+        game.aliens = vec![(296, 32, 0)];
+        game.inv_step_timer = 29;
+        game.tick(Activity::Invaders);
+        assert_eq!(game.aliens[0], (296, 38, 0));
+        assert_eq!(game.inv_direction, -1);
     }
     fn row(s: &Screen, r: usize) -> String {
         s.cells[(r - 1) * s.cols..r * s.cols]

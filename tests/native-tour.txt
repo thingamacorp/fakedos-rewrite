@@ -45,11 +45,9 @@ defrag
 @wait 1000
 @capture 11-defrag.png
 @key escape
-@activity snake
+@activity saver
 @wait 300
-@key down
-@wait 300
-@capture 12-snake.png
+@capture 12-saver.png
 @key escape
 ft
 @wait 300

@@ -27,7 +27,7 @@ pub enum Activity {
     Defrag,
     Crash,
     Pentagon,
-    Snake,
+    Saver,
     Invaders,
     Tetris,
     Turbo,
@@ -686,7 +686,7 @@ impl Machine {
                 self.line(format!("{cmd} is {text}"));
                 self.line("");
             }
-            "RUNSAVER" => self.queue.push_back(Action::SetActivity(Activity::Snake)),
+            "RUNSAVER" => self.queue.push_back(Action::SetActivity(Activity::Saver)),
             "A:" => {
                 self.line("Not ready reading drive A");
                 self.pending = Some(Pending::DriveA);
@@ -1256,7 +1256,9 @@ impl Machine {
                     // 0x100058b70 tests substring containment, upgradable first.
                     self.line("Listing... Done");
                     if arg.contains("--upgradable") {
-                        for row in apt_rows::UPGRADABLE { self.line(*row); }
+                        for row in apt_rows::UPGRADABLE {
+                            self.line(*row);
+                        }
                     } else if arg.contains("--installed") {
                         for row in apt_rows::INSTALLED {
                             self.line(*row);
@@ -1641,16 +1643,22 @@ mod tests {
         let mut m = machine();
         assert_eq!(linux_output(&mut m, "apt update"), apt_rows::UPDATE);
         assert_eq!(linux_output(&mut m, "apt-get update -y"), apt_rows::UPDATE);
-        assert_eq!(linux_output(&mut m, "apt list"), [
-            "Listing... Done",
-            "(showing 50000+ packages — use --installed or --upgradable)",
-        ]);
+        assert_eq!(
+            linux_output(&mut m, "apt list"),
+            [
+                "Listing... Done",
+                "(showing 50000+ packages — use --installed or --upgradable)",
+            ]
+        );
         let mut installed = vec!["Listing... Done"];
         installed.extend_from_slice(apt_rows::INSTALLED);
         assert_eq!(linux_output(&mut m, "apt list --installed"), installed);
         let mut upgradable = vec!["Listing... Done"];
         upgradable.extend_from_slice(apt_rows::UPGRADABLE);
-        assert_eq!(linux_output(&mut m, "apt list --installed --upgradable"), upgradable);
+        assert_eq!(
+            linux_output(&mut m, "apt list --installed --upgradable"),
+            upgradable
+        );
     }
     #[test]
     fn linux_apt_remove_replays_recovered_response() {

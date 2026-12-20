@@ -183,6 +183,13 @@ impl<R: RandomSource> Planner<R> {
         self.remaining -= 1;
         Step::Command
     }
+
+    /// AutoMode.run starts a new command-count cycle on each invocation
+    /// (0x10000f50a); an interrupted invocation must not resume its old count.
+    pub fn reset(&mut self) {
+        self.remaining = 0;
+        self.guest_due = false;
+    }
 }
 
 pub struct Ghost<R = SystemRandom> {
@@ -610,6 +617,16 @@ mod tests {
             assert_eq!(p.next(), Step::Command);
         }
         assert!(matches!(p.next(), Step::Guest(_)));
+    }
+
+    #[test]
+    fn interrupted_planner_starts_a_fresh_cycle() {
+        let mut p = Planner::with_random(FixedRandom([0, 0].into()));
+        assert_eq!(p.next(), Step::Command);
+        p.reset();
+        for _ in 0..4 {
+            assert_eq!(p.next(), Step::Command);
+        }
     }
 
     impl Ghost<FixedRandom> {

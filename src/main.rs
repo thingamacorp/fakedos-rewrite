@@ -179,6 +179,7 @@ fn run() -> Result<(), String> {
                         ghost_post = false;
                         ghost_pause_until = None;
                         ghost_deadline = None;
+                        planner.reset();
                         input.clear();
                         typer.events.clear();
                         if let Some(a) = &audio {
@@ -230,8 +231,11 @@ fn run() -> Result<(), String> {
                     if machine.activity != Activity::Shell {
                         let k = key_to_activity(key);
                         if activity.key(machine.activity, k) {
+                            let saver = machine.activity == Activity::Saver;
                             machine.activity = Activity::Shell;
-                            machine.screen.clear();
+                            if !saver {
+                                machine.screen.clear();
+                            }
                         }
                         continue;
                     }
@@ -283,6 +287,17 @@ fn run() -> Result<(), String> {
                         }
                     }
                 }
+                Event::KeyUp {
+                    keycode: Some(key), ..
+                } => {
+                    activity.key_up(key_to_activity(key));
+                }
+                Event::Window {
+                    win_event: sdl3::event::WindowEvent::FocusLost,
+                    ..
+                } => {
+                    activity.clear_held_keys();
+                }
                 Event::TextInput { text, .. } => {
                     if machine.queue.is_empty()
                         && machine.activity == Activity::Shell
@@ -296,7 +311,7 @@ fn run() -> Result<(), String> {
                 Event::MouseMotion { x, y, .. } => {
                     mouse = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
                 }
-                Event::MouseButtonDown { x, y, .. }
+                Event::MouseButtonDown { x, y, clicks, .. }
                     if matches!(machine.mode, Mode::Windows | Mode::Atari) =>
                 {
                     let (x, y) = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
@@ -332,9 +347,11 @@ fn run() -> Result<(), String> {
                             .into(),
                         );
                     } else if machine.mode == Mode::Atari {
-                        if let Some(index) = activities::gem_desk_icon_at(x, y) {
-                            // GUESS: a single click opens the placeholder; the original
-                            // distinguishes selection and double-click activation.
+                        if let Some(index) =
+                            activities::gem_desk_icon_at(x, y).filter(|_| clicks >= 2)
+                        {
+                            // GUESS: SDL's double-click timing substitutes for GEM's
+                            // configurable threshold; the resulting window is still a placeholder.
                             desktop_window = Some(activities::GEM_DESK_ICONS[index].0.into());
                         }
                     }
@@ -433,12 +450,20 @@ fn run() -> Result<(), String> {
         }
         if old_activity != machine.activity {
             activity = Activities::new();
+            if machine.activity == Activity::Saver {
+                activity.start_saver(&machine.screen);
+            }
             old_activity = machine.activity;
         }
         if machine.activity != Activity::Shell {
             activity.tick(machine.activity);
         }
         let ready = machine.queue.is_empty() && machine.activity == Activity::Shell;
+        // editLine's timed wait begins at the prompt, not while boot output or
+        // another activity is still running (0x1000b4005..0x1000b40de).
+        if !ready && !ghost_running {
+            last_input = now;
+        }
         let script_directive = script.front().is_some_and(|s| s.starts_with('@'));
         if scripted && (ready || script_directive) && now >= script_wait {
             if let Some(command) = script.pop_front() {
@@ -465,7 +490,7 @@ fn run() -> Result<(), String> {
                     });
                 } else if let Some(name) = command.strip_prefix("@activity ") {
                     machine.activity = match name {
-                        "snake" => Activity::Snake,
+                        "saver" => Activity::Saver,
                         "setup" => Activity::Setup,
                         _ => Activity::Shell,
                     };
@@ -481,8 +506,11 @@ fn run() -> Result<(), String> {
                     };
                     if machine.activity != Activity::Shell {
                         if activity.key(machine.activity, key) {
+                            let saver = machine.activity == Activity::Saver;
                             machine.activity = Activity::Shell;
-                            machine.screen.clear();
+                            if !saver {
+                                machine.screen.clear();
+                            }
                         }
                     } else if matches!(key, Key::Escape)
                         && matches!(machine.mode, Mode::Windows | Mode::Atari)
