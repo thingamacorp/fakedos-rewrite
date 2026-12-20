@@ -272,8 +272,18 @@ impl Machine {
                 self.line("");
                 self.line("  Choice: 2");
                 self.queue.push_back(Action::BootMenu(5000));
+                // bootDOSOnce 0x1000c1129..0x1000c132e: the DOS path waits
+                // up to 2 s before clearing, then up to 2 s before its F-key
+                // hint. The original permits keypresses to interrupt these waits.
+                self.delay(2000);
                 self.queue.push_back(Action::Clear);
+                self.line("");
+                self.line("");
+                self.delay(2000);
+                self.line("F5= Safety Mode  Shift+F5=DOS-Prompt    Shift+F8=Single Step Mode [N]");
+                self.delay(1000);
                 self.line("Keyboard driver loaded.");
+                self.delay(1000);
                 self.line("DOSKEY installed.");
                 self.line("");
                 self.version();
@@ -968,15 +978,47 @@ impl Machine {
             return;
         }
         if !matches!(cmd, "PWD" | "HISTORY") {
+            // The original's ss handler ignores arguments. ip selects a fixed
+            // address/link or route response by its first whitespace token.
+            // Bounded UnixTrace probes covered aliases and additional tokens.
+            let trace_args = match lower.as_str() {
+                "ss" => Some(""),
+                "ip" => match arg.split_whitespace().next().unwrap_or("") {
+                    "" | "a" | "addr" | "address" | "l" | "link" => Some(""),
+                    "r" | "route" => Some("route"),
+                    _ => None,
+                },
+                "apt" | "apt-get" if arg.split_whitespace().next() == Some("upgrade") => {
+                    Some("upgrade")
+                }
+                _ => None,
+            };
             let trace = self
                 .reference
                 .unix_dispatch
                 .responses
                 .iter()
                 .find(|r| r.command == lower && r.args == arg && r.unresolved.is_none())
+                .or_else(|| {
+                    trace_args.and_then(|a| {
+                        self.reference.unix_dispatch.responses.iter().find(|r| {
+                            (r.command == lower
+                                || (lower == "apt-get" && a == "upgrade" && r.command == "apt"))
+                                && r.args == a
+                                && r.unresolved.is_none()
+                        })
+                    })
+                })
                 .cloned();
             if let Some(trace) = trace {
-                for event in trace.events {
+                let link_only =
+                    lower == "ip" && matches!(arg.split_whitespace().next(), Some("l" | "link"));
+                for (index, event) in trace.events.into_iter().enumerate() {
+                    // unixIp's link branch emits only the interface and link
+                    // rows (indices 0, 1, 6, 7 in the recovered addr trace).
+                    if link_only && !matches!(index, 0 | 1 | 6 | 7) {
+                        continue;
+                    }
                     match event.kind.as_str() {
                         "line" => self.line(event.text.replace("12:34:56", &time_string())),
                         "clear" => self.queue.push_back(Action::Clear),
@@ -995,13 +1037,16 @@ impl Machine {
             "UNAME" => {
                 // unixExecuteCommand 0x100089564: -a is checked first, then
                 // -r, -n, -m and -s. Other arguments fall back to "Linux".
-                let option = arg.split_whitespace().find(|s| s.starts_with('-'));
-                let text: &str = match option {
-                    Some("-a") => "Linux srv-01 6.1.0-13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.55-1 (2023-09-29) x86_64 GNU/Linux",
-                    Some("-r") => "6.1.0-13-amd64",
-                    Some("-n") => "srv-01",
-                    Some("-m") => "x86_64",
-                    _ => "Linux",
+                let text = if arg.contains("-a") {
+                    "Linux srv-01 6.1.0-13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.55-1 (2023-09-29) x86_64 GNU/Linux"
+                } else if arg.contains("-r") {
+                    "6.1.0-13-amd64"
+                } else if arg.contains("-n") {
+                    "srv-01"
+                } else if arg.contains("-m") {
+                    "x86_64"
+                } else {
+                    "Linux"
                 };
                 self.line(text);
             }
@@ -1150,7 +1195,7 @@ impl Machine {
             "WHO" => self.line("root     pts/0        2026-04-07 09:15 (192.168.1.42)"),
             "FREE" => {
                 self.line("               total        used        free      shared  buff/cache   available");
-                if arg.split_whitespace().any(|s| s == "-h") {
+                if arg.contains("-h") {
                     self.line("Mem:           1.9Gi       412Mi       512Mi        24Mi       1.0Gi       1.4Gi");
                     self.line("Swap:          512Mi          0B       512Mi");
                 } else {
@@ -1159,7 +1204,7 @@ impl Machine {
                 }
             }
             "DF" => {
-                let human = arg.split_whitespace().any(|s| s == "-h");
+                let human = arg.contains("-h");
                 let rows: &[&str] = if human {
                     &[
                         "Filesystem     Size  Used Avail Use% Mounted on",
@@ -1186,6 +1231,23 @@ impl Machine {
                 self.line("Command 'ifconfig' not found, but can be installed with:");
                 self.line("apt install net-tools");
                 self.line("");
+            }
+            "IP" => {
+                let object = arg.split_whitespace().next().unwrap_or("");
+                self.line(format!("Object \"{object}\" is unknown, try \"ip help\"."));
+            }
+            "APT" | "APT-GET" => {
+                let operation = arg.split_whitespace().next().unwrap_or("");
+                // Known operations without complete traces remain unimplemented;
+                // this is a placeholder, not an observed original response.
+                if matches!(
+                    operation,
+                    "update" | "install" | "remove" | "list" | "upgrade"
+                ) {
+                    self.line(format!("bash: {}: command not found", cmd.to_lowercase()));
+                    return;
+                }
+                self.line(format!("E: Invalid operation {operation}"));
             }
             // unixExecuteCommand 0x100089102 calls exitPasswordAccepted 0x1000c6b50,
             // which accepts at once when DOSLogic+0x130 is empty (default, init
@@ -1395,6 +1457,21 @@ mod tests {
         assert_eq!(scaled_delay(900, 9), Duration::ZERO);
     }
     #[test]
+    fn dos_boot_driver_messages_follow_recovered_delays() {
+        let mut m = machine();
+        m.boot(Mode::Dos);
+        let actions: Vec<_> = m.queue.iter().collect();
+        let menu = actions.iter().position(|a| matches!(a, Action::BootMenu(_))).unwrap();
+        assert!(matches!(actions[menu + 1], Action::Delay(2000)));
+        assert!(matches!(actions[menu + 2], Action::Clear));
+        assert!(matches!(actions[menu + 5], Action::Delay(2000)));
+        assert!(matches!(actions[menu + 6], Action::Line(s) if s == "F5= Safety Mode  Shift+F5=DOS-Prompt    Shift+F8=Single Step Mode [N]"));
+        assert!(matches!(actions[menu + 7], Action::Delay(1000)));
+        assert!(matches!(actions[menu + 8], Action::Line(s) if s == "Keyboard driver loaded."));
+        assert!(matches!(actions[menu + 9], Action::Delay(1000)));
+        assert!(matches!(actions[menu + 10], Action::Line(s) if s == "DOSKEY installed."));
+    }
+    #[test]
     fn format_requires_argument() {
         let mut m = machine();
         m.command("format");
@@ -1500,6 +1577,22 @@ mod tests {
         assert_eq!(
             linux_output(&mut m, "halt"),
             ["bash: halt: command not found"]
+        );
+    }
+    #[test]
+    fn linux_options_follow_traced_substring_checks() {
+        let mut m = machine();
+        assert!(linux_output(&mut m, "uname -r -a")[0].starts_with("Linux srv-01"));
+        assert!(linux_output(&mut m, "uname -ar")[0].starts_with("Linux srv-01"));
+        assert!(linux_output(&mut m, "df --help")[0].contains("Size"));
+        assert!(linux_output(&mut m, "free --help")[1].contains("1.9Gi"));
+        assert_eq!(
+            linux_output(&mut m, "ip bogus extra"),
+            ["Object \"bogus\" is unknown, try \"ip help\"."]
+        );
+        assert_eq!(
+            linux_output(&mut m, "apt bogus extra"),
+            ["E: Invalid operation bogus"]
         );
     }
     #[test]

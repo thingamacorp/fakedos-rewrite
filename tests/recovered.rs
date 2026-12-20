@@ -300,6 +300,30 @@ fn complete_linux_leaf_traces_match() {
     assert!(checked >= 25);
 }
 
+#[test]
+#[ignore = "requires privately recovered original data"]
+fn linux_ip_and_ss_argument_variants_use_traced_rows() {
+    let mut m = machine();
+    m.mode = Mode::Linux;
+    let addr = output(&mut m, "ip addr");
+    assert_eq!(output(&mut m, "ip address show"), addr);
+    assert_eq!(
+        output(&mut m, "ip link show"),
+        [
+            addr[0].clone(),
+            addr[1].clone(),
+            addr[6].clone(),
+            addr[7].clone()
+        ]
+    );
+    let route = output(&mut m, "ip route");
+    assert_eq!(output(&mut m, "ip r show"), route);
+    let ss = output(&mut m, "ss");
+    assert_eq!(output(&mut m, "ss --help"), ss);
+    let upgrade = output(&mut m, "apt upgrade");
+    assert_eq!(output(&mut m, "apt-get upgrade -y"), upgrade);
+}
+
 fn px(f: &fakedos::graphics::Frame, x: usize, y: usize) -> [u8; 3] {
     let n = (y * f.width + x) * 4;
     [f.pixels[n], f.pixels[n + 1], f.pixels[n + 2]]
