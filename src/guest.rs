@@ -10,6 +10,8 @@
 
 use crate::ghost::{Ghost, Guest, Keystroke, RandomSource, SystemRandom};
 use crate::machine::{scaled_delay, Action, Machine, Mode};
+use crate::ql::{DOWN, ENTER, F3, RIGHT};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -85,8 +87,6 @@ pub enum QlAct {
     /// Tag 2: a warp-scaled pause in ms (0x100076be3).
     Wait(u64),
 }
-const ENTER: u16 = 0x201;
-const F3: u16 = 0x10c;
 
 /// ghostDemo (0x10007aa80) up to the Psion application.
 pub const QL_BASIC: &[QlAct] = {
@@ -147,7 +147,7 @@ pub const QL_EASEL: &[QlAct] = {
         Wait(1200),
     ]
 };
-/// abacusGhost (0x100131830). 0x103 and 0x101 are cursor keys.
+/// abacusGhost (0x100131830).
 pub const QL_ABACUS: &[QlAct] = {
     use QlAct::*;
     &[
@@ -160,21 +160,21 @@ pub const QL_ABACUS: &[QlAct] = {
         Wait(900),
         Key(ENTER),
         Wait(3000),
-        Key(0x103),
+        Key(RIGHT),
         Wait(150),
-        Key(0x103),
+        Key(RIGHT),
         Wait(150),
-        Key(0x103),
+        Key(RIGHT),
         Wait(150),
-        Key(0x103),
+        Key(RIGHT),
         Wait(150),
-        Key(0x103),
+        Key(RIGHT),
         Wait(150),
-        Key(0x103),
+        Key(RIGHT),
         Wait(150),
-        Key(0x101),
+        Key(DOWN),
         Wait(150),
-        Key(0x101),
+        Key(DOWN),
         Wait(150),
         Wait(600),
         Type("6400"),
@@ -195,6 +195,25 @@ pub const QL_END: &[QlAct] = {
     &[Wait(1500), Type("CALL 0"), Key(ENTER)]
 };
 
+thread_local! {
+    /// The static `ghostShowsEasel` toggle; unset until the first demo.
+    static QL_ABACUS_NEXT: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// ghostDemo (0x10007aa80): the BASIC part, Easel or Abacus in turn, then
+/// CALL 0. The QL types it itself (see `ql`).
+pub fn ql_ghost_demo() -> Vec<QlAct> {
+    let abacus = QL_ABACUS_NEXT.with(|next| {
+        let value = next
+            .get()
+            .unwrap_or_else(|| SystemRandom.random_u64() & 0x20000 == 0);
+        next.set(Some(!value));
+        value
+    });
+    let app = if abacus { QL_ABACUS } else { QL_EASEL };
+    [QL_BASIC, app, QL_END].concat()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Op {
     Boot(Mode),
@@ -202,8 +221,8 @@ enum Op {
     Wait(u64),
     /// `typeslow` with typing errors.
     Type(String),
-    /// QL ghost typing: no errors.
-    QlType(&'static str),
+    /// The QL runs by itself until it boots DOS again.
+    Ql,
     /// Echo the typed line and leave it at that.
     Enter,
     /// Echo the typed line and execute it.
@@ -218,7 +237,6 @@ enum Op {
 pub struct Director<R = SystemRandom> {
     random: R,
     unix_deck: Vec<&'static str>,
-    abacus_next: Option<bool>,
 }
 impl Default for Director<SystemRandom> {
     fn default() -> Self {
@@ -230,17 +248,10 @@ impl<R: RandomSource> Director<R> {
         Self {
             random,
             unix_deck: Vec::new(),
-            abacus_next: None,
         }
     }
     fn below(&mut self, n: u64) -> u64 {
         self.random.random_u64() % n
-    }
-    /// Swift's `Bool` toggle statics: `sete` on bit 17 of the first draw.
-    fn alternate(random: &mut R, state: &mut Option<bool>) -> bool {
-        let value = state.unwrap_or_else(|| random.random_u64() & 0x20000 == 0);
-        *state = Some(!value);
-        value
     }
     fn unix_command(&mut self) -> &'static str {
         if self.unix_deck.is_empty() {
@@ -266,63 +277,6 @@ impl<R: RandomSource> Director<R> {
         ops.push_back(Op::Wait(delay));
         ops.push_back(Op::Type("boot dos".into()));
     }
-    fn ql_actions(&mut self, ops: &mut VecDeque<Op>) {
-        let abacus = Self::alternate(&mut self.random, &mut self.abacus_next);
-        let app = if abacus { QL_ABACUS } else { QL_EASEL };
-        let mut line = "";
-        for act in QL_BASIC {
-            match *act {
-                QlAct::Wait(ms) => ops.push_back(Op::Wait(ms)),
-                QlAct::Type(text) => {
-                    line = text;
-                    ops.push_back(Op::QlType(text));
-                }
-                QlAct::Key(_) => {
-                    ops.push_back(Op::Wait(200 + self.below(201)));
-                    // Only DIR reaches this program's QL command handler. NEW and
-                    // numbered lines print nothing.
-                    ops.push_back(if line.starts_with("DIR") {
-                        Op::Run
-                    } else {
-                        Op::Enter
-                    });
-                    if line.starts_with("LRUN") {
-                        // Partial: demo_bas (0x10018be50) also draws random circles
-                        // and lines, which this QL screen cannot show.
-                        ops.push_back(Op::Line("QL rules!".into()));
-                    } else if line == "RUN" {
-                        for i in 1..=5 {
-                            ops.push_back(Op::Line(format!("Hello from FakeDOS! {i}")));
-                        }
-                    }
-                }
-            }
-        }
-        // Easel and Abacus are not implemented: the launch line is shown, then
-        // their keys only take up time.
-        if let QlAct::Type(text) = app[0] {
-            ops.push_back(Op::QlType(text));
-            ops.push_back(Op::Wait(200 + self.below(201)));
-            ops.push_back(Op::Enter);
-        }
-        for act in &app[2..] {
-            let ms = match *act {
-                QlAct::Wait(ms) => ms,
-                QlAct::Type(text) => text.len() as u64 * (60 + self.below(101)),
-                QlAct::Key(_) => 200 + self.below(201),
-            };
-            ops.push_back(Op::Wait(ms));
-        }
-        for act in QL_END {
-            match *act {
-                QlAct::Wait(ms) => ops.push_back(Op::Wait(ms)),
-                QlAct::Type(text) => ops.push_back(Op::QlType(text)),
-                QlAct::Key(_) => ops.push_back(Op::Wait(200 + self.below(201))),
-            }
-        }
-        ops.push_back(Op::Enter);
-        ops.push_back(Op::Boot(Mode::Dos));
-    }
     /// What happens after runGuest has typed the guest's command.
     pub fn launch(&mut self, guest: Guest) -> Session {
         let mut ops = VecDeque::new();
@@ -344,12 +298,7 @@ impl<R: RandomSource> Director<R> {
             }
             Guest::Ql => {
                 ops.push_back(Op::Boot(Mode::Ql));
-                // waitForF1F2: [1500, F1, 1200] (0x10018b5a0); whirr(1500).
-                ops.push_back(Op::Wait(1500));
-                ops.push_back(Op::Wait(200 + self.below(201)));
-                ops.push_back(Op::Wait(1500));
-                ops.push_back(Op::Wait(1200));
-                self.ql_actions(&mut ops);
+                ops.push_back(Op::Ql);
             }
             Guest::Atari => {
                 ops.push_back(Op::Boot(Mode::Atari));
@@ -364,23 +313,16 @@ impl<R: RandomSource> Director<R> {
         }
         Session::new(Some(guest), ops)
     }
-    /// The demo a guest shell starts by itself after AutoTypeStart seconds without
-    /// a key: unixReadLineWithIdleAutorun (0x100087b10) and QLSession.readKey
-    /// (0x100076000). `typed` is the length of the unfinished input line.
-    pub fn idle(&mut self, mode: Mode, typed: usize) -> Option<Session> {
+    /// The demo the Linux shell starts by itself after AutoTypeStart seconds
+    /// without a key: unixReadLineWithIdleAutorun (0x100087b10). The QL does the
+    /// same inside `ql`.
+    pub fn idle(&mut self, mode: Mode) -> Option<Session> {
         let mut ops = VecDeque::new();
         match mode {
             Mode::Linux => {
                 self.unix_shell(&mut ops);
                 // Here the shell does execute "boot dos" (0x100088cad).
                 ops.push_back(Op::Run);
-            }
-            Mode::Ql => {
-                // editLine's idle closure (0x100076560) erases the line first.
-                for _ in 0..typed {
-                    ops.push_back(Op::Wait(200 + self.below(201)));
-                }
-                self.ql_actions(&mut ops);
             }
             _ => return None,
         }
@@ -419,7 +361,7 @@ impl Session {
         typer: &mut Ghost<G>,
     ) -> bool {
         // An idle demo ends as soon as it has left its shell.
-        if self.guest.is_none() && !matches!(machine.mode, Mode::Linux | Mode::Ql) {
+        if self.guest.is_none() && machine.mode != Mode::Linux {
             return true;
         }
         loop {
@@ -447,12 +389,13 @@ impl Session {
                 }
                 Op::Wait(ms) => self.until = Some(now + scaled_delay(ms, machine.warp)),
                 Op::Type(text) => self.keys = typer.typed(&text),
-                Op::QlType(text) => {
-                    for c in text.chars() {
-                        self.keys.push_back(Keystroke::Char(c));
-                        self.keys
-                            .push_back(Keystroke::Wait(60 + SystemRandom.random_u64() % 101));
+                Op::Ql => {
+                    if machine.mode == Mode::Ql {
+                        self.ops.push_front(Op::Ql);
+                        return false;
                     }
+                    // CALL has booted DOS already.
+                    return true;
                 }
                 Op::Enter | Op::Run => {
                     let prompt = machine.prompt();
@@ -478,8 +421,8 @@ impl Session {
     }
     /// A key press while the session runs. AutoMode is over either way; this
     /// leaves the machine as the original does. Returns true if the key has been
-    /// used up (the keyboard is flushed on takeover).
-    pub fn interrupt(self, machine: &mut Machine, input: &mut String, escape: bool) -> bool {
+    /// used up (the keyboard is flushed on takeover). The QL takes its own keys.
+    pub fn interrupt(self, machine: &mut Machine, input: &mut String) -> bool {
         input.clear();
         match (self.guest, machine.mode) {
             // Still in the DOS boot that precedes Windows 95: the boot menu
@@ -488,13 +431,6 @@ impl Session {
             // checkKeys throws exit code 2 (0x100054b9c): DOS banner, no reboot.
             (_, Mode::C64) => {
                 return_to_dos(machine);
-                true
-            }
-            // takeover (0x1000767c0): Escape leaves the QL, other keys do not.
-            (_, Mode::Ql) => {
-                if escape {
-                    return_to_dos(machine);
-                }
                 true
             }
             // unixAutoShell returns true and the shell or desktop is the user's.
@@ -587,7 +523,8 @@ mod tests {
 
     #[test]
     fn every_guest_session_ends_back_in_dos() {
-        for guest in Guest::ALL {
+        // The QL is left by itself; see `ql`.
+        for guest in Guest::ALL.into_iter().filter(|g| *g != Guest::Ql) {
             let mut director = Director::default();
             let mut m = machine();
             let session = director.launch(guest);
@@ -605,33 +542,48 @@ mod tests {
         assert_eq!(count(&Op::Run), UNIX_COMMANDS_PER_SESSION);
         assert_eq!(count(&Op::Line("System halted.".into())), 1);
         assert_eq!(director.unix_deck.len(), 55 - 4);
-        let idle = director.idle(Mode::Linux, 0).unwrap();
+        let idle = director.idle(Mode::Linux).unwrap();
         assert_eq!(idle.ops.iter().filter(|o| **o == Op::Run).count(), 5);
-        assert!(director.idle(Mode::C64, 0).is_none());
+        assert!(director.idle(Mode::C64).is_none());
     }
 
     #[test]
     fn ql_psion_demo_alternates() {
+        let app = |d: Vec<QlAct>| d.contains(&QlAct::Type("EXEC_W mdv1_abacus"));
+        let first = app(ql_ghost_demo());
+        assert_ne!(app(ql_ghost_demo()), first);
+        assert_eq!(app(ql_ghost_demo()), first);
+    }
+
+    #[test]
+    fn a_ql_session_lasts_as_long_as_the_ql() {
         let mut director = Director::default();
-        let app = |s: Session| s.ops.iter().any(|o| *o == Op::QlType("EXEC_W mdv1_abacus"));
-        let first = app(director.launch(Guest::Ql));
-        assert_ne!(app(director.launch(Guest::Ql)), first);
-        assert_eq!(app(director.launch(Guest::Ql)), first);
+        let mut session = director.launch(Guest::Ql);
+        let mut m = machine();
+        let mut typer = Ghost::new(0);
+        let mut input = String::new();
+        let now = Instant::now();
+        for _ in 0..3 {
+            assert!(!session.tick(now, &mut m, &mut input, &mut typer));
+            m.queue.clear();
+        }
+        assert_eq!(m.mode, Mode::Ql);
+        m.boot(Mode::Dos);
+        m.queue.clear();
+        assert!(session.tick(now, &mut m, &mut input, &mut typer));
     }
 
     #[test]
     fn keys_end_c64_but_hand_over_the_shells() {
         let mut director = Director::default();
-        for (guest, mode, escape, expected) in [
-            (Guest::C64, Mode::C64, false, Mode::Dos),
-            (Guest::Linux, Mode::Linux, false, Mode::Linux),
-            (Guest::Ql, Mode::Ql, false, Mode::Ql),
-            (Guest::Ql, Mode::Ql, true, Mode::Dos),
+        for (guest, mode, expected) in [
+            (Guest::C64, Mode::C64, Mode::Dos),
+            (Guest::Linux, Mode::Linux, Mode::Linux),
         ] {
             let mut m = machine();
             m.mode = mode;
             let mut input = "ls".to_owned();
-            assert!(director.launch(guest).interrupt(&mut m, &mut input, escape));
+            assert!(director.launch(guest).interrupt(&mut m, &mut input));
             assert_eq!(m.mode, expected);
             assert!(input.is_empty());
         }

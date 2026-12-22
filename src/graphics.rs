@@ -25,6 +25,23 @@ struct SpriteData {
     palette: Vec<[u8; 3]>,
 }
 impl Font {
+    /// The recovered `qlFont` ROM: ten rows for each character from 32 to 127.
+    pub fn ql_rom(&self) -> Vec<u8> {
+        let table = self.faces.get("ql");
+        let mut rom = vec![0; 96 * 10];
+        for (index, glyph) in rom.chunks_exact_mut(10).enumerate() {
+            let ch = char::from(32 + index as u8).to_string();
+            let Some(rows) = table.and_then(|t| t.get(&ch)) else {
+                continue;
+            };
+            for (bits, row) in glyph.iter_mut().zip(rows) {
+                for (x, pixel) in row.chars().take(8).enumerate() {
+                    *bits |= u8::from(pixel == '#') << (7 - x);
+                }
+            }
+        }
+        rom
+    }
     pub fn load(path: &Path) -> Result<Self, String> {
         let bits = fs::read(path.join("font.bin")).map_err(|e| {
             format!("Missing recovered font: {e}. Run python3 tools/export_reference.py")
@@ -371,57 +388,6 @@ impl Frame {
         writer
             .write_image_data(&self.pixels)
             .map_err(|e| e.to_string())
-    }
-    /// QLSession windows, constructor 0x10007a7b0 (x,y,w,h on the 512x256 canvas) and colours set in
-    /// startSuperBasic 0x100074370 (paper,ink): ch0 console (0,206,512,50) 0/4, ch1 (256,0,256,202)
-    /// 2/7, ch2 (0,0,256,202) 7/2; ch1/ch2 have border width 1, colour 7. drawBorder 0x10011df80
-    /// and cls 0x10011e1e0 use two horizontal pixels per border unit and one vertical pixel.
-    /// startSuperBasic 0x10007445e initializes the windows in ch0, ch1, ch2 order. QL colours:
-    /// 0 black,1 blue,2 red,3 magenta,4 green,5 cyan,6 yellow,7 white. Our Screen holds a single text grid, so the console
-    /// shows its most recent five 85-column lines (the real console is 5 rows high).
-    pub fn ql_screen(&mut self, font: &Font, screen: &Screen, blink: bool) {
-        const QL: [[u8; 3]; 8] = [
-            [0, 0, 0],
-            [0, 0, 255],
-            [255, 0, 0],
-            [255, 0, 255],
-            [0, 255, 0],
-            [0, 255, 255],
-            [255, 255, 0],
-            [255, 255, 255],
-        ];
-        self.clear(QL[0]);
-        self.rect(256, 0, 256, 202, QL[2]);
-        self.rect(256, 0, 2, 202, QL[7]);
-        self.rect(510, 0, 2, 202, QL[7]);
-        self.rect(256, 0, 256, 1, QL[7]);
-        self.rect(256, 201, 256, 1, QL[7]);
-        self.rect(0, 0, 256, 202, QL[7]);
-        let last = screen.y.min(screen.rows - 1);
-        let first = (last + 1).saturating_sub(5);
-        for (line, y) in (first..=last).enumerate() {
-            for x in 0..screen.cols.min(85) {
-                self.art_glyph(
-                    font,
-                    "ql",
-                    screen.cells[y * screen.cols + x].ch,
-                    x as i32 * 6,
-                    206 + line as i32 * 10,
-                    1,
-                    1,
-                    QL[4],
-                );
-            }
-        }
-        if blink && screen.cursor {
-            self.rect(
-                screen.x as i32 * 6,
-                206 + (last - first) as i32 * 10,
-                6,
-                10,
-                QL[4],
-            );
-        }
     }
     pub fn load_png(path: &Path) -> Result<Self, String> {
         let file = fs::File::open(path).map_err(|e| e.to_string())?;

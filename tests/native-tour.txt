@@ -75,6 +75,9 @@ boot atari
 @capture 19-atari.png
 @key escape
 boot ql
+@wait 1300
+@key f1
+@wait 2000
 print "Hello from the QL"
 @wait 100
 @capture 20-ql.png

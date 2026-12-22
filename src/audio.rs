@@ -267,6 +267,14 @@ impl Audio {
         }
         Ok(())
     }
+    /// `playLoop`: repeat after what is playing, until `stop`.
+    pub fn loop_wav(&self, path: &Path) -> Result<(), String> {
+        let (samples, rate) = parse_wav(&std::fs::read(path).map_err(|e| e.to_string())?)?;
+        if let Ok(mut m) = self.mixer.lock() {
+            m.play_loop(samples, rate);
+        }
+        Ok(())
+    }
     pub fn wav(&self, path: &Path) -> Result<(), String> {
         let (samples, rate) = parse_wav(&std::fs::read(path).map_err(|e| e.to_string())?)?;
         if let Ok(mut m) = self.mixer.lock() {

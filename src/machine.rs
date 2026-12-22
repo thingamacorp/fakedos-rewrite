@@ -250,7 +250,6 @@ impl Machine {
                 }
             ),
             Mode::C64 => String::new(),
-            Mode::Ql => "> ".into(),
             _ => String::new(),
         }
     }
@@ -341,19 +340,8 @@ impl Machine {
                     self.line("READY.");
                 }
             }
-            Mode::Ql => {
-                self.screen.resize(85, 25);
-                self.screen.fg = 15;
-                self.screen.bg = 0;
-                self.line("Sinclair QL");
-                self.line("Copyright 1983 Sinclair Research Ltd");
-                self.line("");
-                self.line("F1 ... monitor");
-                self.line("F2 ... television");
-                self.delay(1000);
-                self.line("");
-                self.line("SuperBASIC");
-            }
+            // The QL draws its own screen (`ql`).
+            Mode::Ql => {}
             Mode::Atari | Mode::Windows => {
                 self.delay(200);
             }
@@ -463,10 +451,6 @@ impl Machine {
         match self.mode {
             Mode::C64 => {
                 self.basic_command(line);
-                return;
-            }
-            Mode::Ql => {
-                self.ql_command(line);
                 return;
             }
             _ => {}
@@ -1233,24 +1217,6 @@ impl Machine {
             _ => self.line("?SYNTAX ERROR"),
         }
         self.line("READY.");
-    }
-    fn ql_command(&mut self, line: &str) {
-        let upper = line.to_uppercase();
-        if upper == "CALL 0" {
-            self.boot(Mode::Dos);
-            return;
-        }
-        if upper.starts_with("PRINT ") {
-            self.line(line[6..].trim_matches('"'));
-        } else if upper == "CLS" {
-            self.queue.push_back(Action::Clear);
-        } else if upper.starts_with("DIR") {
-            for s in ["MDV1_", "boot", "easel", "abacus", "quill", "archive"] {
-                self.line(s);
-            }
-        } else {
-            self.line("bad name");
-        }
     }
 }
 

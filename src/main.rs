@@ -4,7 +4,9 @@ use fakedos::{
     clock,
     gem::Gem,
     graphics::{Font, Frame},
+    guest,
     machine::{self, Action, Activity, Interrupt, Machine, Mode},
+    ql::{self, Ql, QlExit, QlKey, QlOptions, QlSound},
     reference::{self, Reference},
     screensaver::{self, InputWatch, Launch},
     settings::{self, Effect, ExitPrompt, Settings},
@@ -230,6 +232,7 @@ fn run() -> Result<(), String> {
     let mut snapshot: Option<PathBuf> = None;
     let mut last_script = Instant::now();
     let mut desktop = Desktop::None;
+    let mut ql: Option<Ql> = None;
     let mut mouse = (0, 0);
     let mut frame = Frame::new(640, 400);
     let mut frames = 0;
@@ -263,6 +266,13 @@ fn run() -> Result<(), String> {
                         planner.reset();
                         continue;
                     }
+                    // The QL reads its own keys and runs its own ghost.
+                    if machine.mode == Mode::Ql && !matches!(key, Keycode::F11 | Keycode::F12) {
+                        if let (Some(q), Some(k)) = (ql.as_mut(), ql_key(key, keymod)) {
+                            q.key(k);
+                        }
+                        continue;
+                    }
                     if let Some(session) = guest_run.take() {
                         ghost_running = false;
                         ghost_post = false;
@@ -271,7 +281,7 @@ fn run() -> Result<(), String> {
                         if let Some(a) = &audio {
                             a.stop();
                         }
-                        if session.interrupt(&mut machine, &mut input, key == Keycode::Escape) {
+                        if session.interrupt(&mut machine, &mut input) {
                             swallow_text = true;
                             continue;
                         }
@@ -458,7 +468,12 @@ fn run() -> Result<(), String> {
                     activity.clear_held_keys();
                 }
                 Event::TextInput { text, .. } => {
-                    if let Some(prompt) = exit_prompt.as_mut() {
+                    if let Some(q) = ql.as_mut() {
+                        for c in text.chars().filter(|c| !c.is_control()) {
+                            q.key(QlKey::Char(c));
+                        }
+                        last_input = now;
+                    } else if let Some(prompt) = exit_prompt.as_mut() {
                         prompt.type_text(&mut machine.screen, &text);
                         last_input = now;
                     } else if let Desktop::Windows(w) = &mut desktop {
@@ -558,6 +573,75 @@ fn run() -> Result<(), String> {
             }
             Some(Outcome::Exit) => machine.boot(Mode::Dos),
             None => {}
+        }
+        // Each entry into QL mode starts a fresh session.
+        if machine.mode != Mode::Ql {
+            if ql.take().is_some() {
+                if let Some(a) = &audio {
+                    a.stop();
+                }
+            }
+        } else if ql.is_none() {
+            ql = Some(Ql::new(
+                font.ql_rom(),
+                QlOptions {
+                    warp: machine.warp,
+                    ghost: guest_run
+                        .as_ref()
+                        .is_some_and(|s| s.guest == Some(fakedos::ghost::Guest::Ql)),
+                    idle_secs: (!scripted && machine.ghost).then_some(settings.auto_type_start),
+                    password: settings.password.clone(),
+                },
+                now,
+            ));
+        }
+        if let Some(q) = ql.as_mut() {
+            let exit = q.update(now);
+            let sounds = q.take_sounds();
+            if let Some(a) = audio
+                .as_ref()
+                .filter(|_| machine.sound && settings.system_sound(Mode::Ql))
+            {
+                for sound in sounds {
+                    let file = |name| options.assets.join(format!("{name}.wav"));
+                    let result = match sound {
+                        QlSound::Play(name) => a.wav(&file(name)),
+                        QlSound::Loop(name) => a.loop_wav(&file(name)),
+                        QlSound::Tone(hz, ms) => {
+                            a.tone(hz, ms);
+                            Ok(())
+                        }
+                        QlSound::Stop => {
+                            a.stop();
+                            Ok(())
+                        }
+                    };
+                    if let Err(e) = result {
+                        eprintln!("QL sound: {e}");
+                    }
+                }
+            }
+            // A key took the QL over from AutoMode.
+            if q.take_takeover() {
+                guest_run = None;
+                ghost_running = false;
+                ghost_active = false;
+                ghost_post = false;
+                ghost_pause_until = None;
+                planner.reset();
+            }
+            if let Some(exit) = exit {
+                ql = None;
+                if let Some(a) = &audio {
+                    a.stop();
+                }
+                last_input = now;
+                match exit {
+                    QlExit::Reboot => machine.boot(Mode::Dos),
+                    QlExit::Dos => guest::return_to_dos(&mut machine),
+                    QlExit::Quit => machine.exited = true,
+                }
+            }
         }
         if let Some((deadline, _, choice)) = boot_menu {
             if now >= deadline {
@@ -792,6 +876,35 @@ fn run() -> Result<(), String> {
                         "saver" => Activity::Saver,
                         _ => Activity::Shell,
                     };
+                } else if let Some(name) = command
+                    .strip_prefix("@key ")
+                    .filter(|_| machine.mode == Mode::Ql)
+                {
+                    let code = match name {
+                        "f1" => ql::F1,
+                        "f2" => ql::F2,
+                        "f3" => ql::F3,
+                        "f4" => ql::F4,
+                        "f5" => ql::F5,
+                        "up" => ql::UP,
+                        "down" => ql::DOWN,
+                        "left" => ql::LEFT,
+                        "right" => ql::RIGHT,
+                        "enter" => ql::ENTER,
+                        "backspace" => ql::BACKSPACE,
+                        "tab" => ql::TAB,
+                        _ => ql::ESCAPE,
+                    };
+                    // One character is typed without Enter.
+                    let mut chars = name.chars();
+                    let key = match (chars.next(), chars.next()) {
+                        (Some(c), None) => QlKey::Char(c),
+                        _ => QlKey::Code(code),
+                    };
+                    if let Some(q) = ql.as_mut() {
+                        q.key(key);
+                    }
+                    script_wait = now + Duration::from_millis(100);
                 } else if let Some(name) = command.strip_prefix("@key ") {
                     let key = match name {
                         "left" => Key::Left,
@@ -834,6 +947,10 @@ fn run() -> Result<(), String> {
                     script_wait = now + Duration::from_millis(100);
                 } else if command == "@quit" {
                     break 'app;
+                } else if let Some(q) = ql.as_mut() {
+                    command.chars().for_each(|c| q.key(QlKey::Char(c)));
+                    q.key(QlKey::Code(ql::ENTER));
+                    script_wait = now + Duration::from_millis(100);
                 } else {
                     input = command;
                     submit(&mut machine, &mut input, options.config.as_deref());
@@ -862,7 +979,7 @@ fn run() -> Result<(), String> {
         } else if !scripted
             && machine.ghost
             && ready
-            && !matches!(machine.mode, Mode::Windows | Mode::Atari)
+            && !matches!(machine.mode, Mode::Windows | Mode::Atari | Mode::Ql)
             && machine.pending.is_none()
             && (ghost_running
                 || last_input.elapsed() >= Duration::from_secs(settings.auto_type_start))
@@ -871,7 +988,7 @@ fn run() -> Result<(), String> {
             // +0x50) for a key, then calls AutoMode.run (0x1000b4d62). Guest shells
             // have their own idle demos.
             if !ghost_running && machine.mode != Mode::Dos {
-                guest_run = director.idle(machine.mode, input.chars().count());
+                guest_run = director.idle(machine.mode);
             } else if machine.mode == Mode::Dos {
                 // AutoMode.run draws the prompt and waits AutoDelay (default 5) seconds
                 // before each command and before a guest (0x10000f9e1, 0x10000ff5f).
@@ -965,6 +1082,11 @@ fn run() -> Result<(), String> {
             activity.render(machine.activity, &mut frame, &font);
         } else if matches!(machine.mode, Mode::Windows | Mode::Atari) {
             desktop.render(&mut frame, &font, mouse);
+        } else if machine.mode == Mode::Ql {
+            match &ql {
+                Some(q) => q.render(&mut frame),
+                None => frame.clear([0, 0, 0]),
+            }
         } else {
             let mut shown = machine.screen.clone();
             if let Some((deadline, duration, choice)) = boot_menu {
@@ -996,16 +1118,12 @@ fn run() -> Result<(), String> {
             } else if exit_prompt.is_none() {
                 shown.cursor = false;
             }
-            if machine.mode == Mode::Ql {
-                frame.ql_screen(&font, &shown, (start.elapsed().as_millis() / 500) % 2 == 0);
-            } else {
-                frame.screen(
-                    &font,
-                    &shown,
-                    (start.elapsed().as_millis() / 500) % 2 == 0,
-                    machine.mode == Mode::C64,
-                );
-            }
+            frame.screen(
+                &font,
+                &shown,
+                (start.elapsed().as_millis() / 500) % 2 == 0,
+                machine.mode == Mode::C64,
+            );
         }
         if let Some(path) = snapshot.take() {
             frame.save(&path)?;
@@ -1056,6 +1174,28 @@ fn run() -> Result<(), String> {
 fn message_box(text: &str) {
     use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
     let _ = show_simple_message_box(MessageBoxFlag::INFORMATION, "FakeDOS", text, None);
+}
+
+/// The `DOSKey` for a key that types no character.
+fn ql_key(key: Keycode, keymod: Mod) -> Option<QlKey> {
+    let code = match key {
+        Keycode::C if keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) => ql::CTRL_C,
+        Keycode::Up => ql::UP,
+        Keycode::Down => ql::DOWN,
+        Keycode::Left => ql::LEFT,
+        Keycode::Right => ql::RIGHT,
+        Keycode::F1 => ql::F1,
+        Keycode::F2 => ql::F2,
+        Keycode::F3 => ql::F3,
+        Keycode::F4 => ql::F4,
+        Keycode::F5 => ql::F5,
+        Keycode::Escape => ql::ESCAPE,
+        Keycode::Return | Keycode::KpEnter => ql::ENTER,
+        Keycode::Backspace => ql::BACKSPACE,
+        Keycode::Tab => ql::TAB,
+        _ => return None,
+    };
+    Some(QlKey::Code(code))
 }
 
 /// The graphical session of the current mode, if any.

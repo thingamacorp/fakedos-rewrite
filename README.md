@@ -14,7 +14,8 @@ running on a Mac.
 
 Everything happens inside the process: no command touches your real system.
 
-- DOS, Linux, Commodore 64 and Sinclair QL prompts, with in-memory filesystems
+- DOS, Linux and Commodore 64 prompts, with in-memory filesystems
+- A Sinclair QL with SuperBASIC, Abacus and Easel
 - Windows 95 and Atari GEM desktops
 - Screens such as Landmark, Defrag, Turbo Pascal and the blue screen
 - Small games, and the screen saver
@@ -157,9 +158,8 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
 
 ## Known gaps
 
-- QL Easel and Abacus are not drawn.
-- The GEM Control Panel's bell is silent, and the floppy recording that
-  accompanies GEM's disk rattle is not played (only the seek clicks).
+- The Windows 95 and Atari guest demos only pause instead of replaying pointer
+  movement.
 - Programs started by ghost typing are cut off after a guessed 12 seconds.
 - `TYPE`'s pager does not quit on `q`, and a key press does not abort
   `apt install` or `journalctl`.

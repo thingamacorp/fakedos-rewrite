@@ -11,6 +11,7 @@ pub mod guest;
 pub mod invaders;
 pub mod machine;
 pub mod programs;
+pub mod ql;
 pub mod reference;
 pub mod screen;
 pub mod screensaver;

@@ -372,11 +372,10 @@ fn windows95_desktop_matches_recovered_geometry() {
 }
 #[test]
 #[ignore = "requires privately recovered original data"]
-fn gem_and_ql_render_without_panicking() {
+fn gem_renders_without_panicking() {
     use fakedos::{
         gem::Gem,
         graphics::{Font, Frame},
-        screen::Screen,
     };
     let font = Font::load(&reference::default_data()).unwrap();
     let mut f = Frame::new(640, 400);
@@ -387,14 +386,4 @@ fn gem_and_ql_render_without_panicking() {
     assert_eq!(px(&f, 600, 21), [255, 255, 255]); // dither: white where x+y is odd
     assert_eq!(px(&f, 601, 21), [0, 0, 0]);
     assert_eq!(px(&f, 104, 36), [0, 0, 0]); // first window at (104,36)
-    let mut q = Frame::new(512, 256);
-    let mut s = Screen::new(85, 25);
-    s.write("> ");
-    q.ql_screen(&font, &s, true);
-    assert_eq!(px(&q, 100, 100), [255, 255, 255]); // window #2 paper 7
-    assert_eq!(px(&q, 400, 100), [255, 0, 0]); // window #1 paper 2
-    assert_eq!(px(&q, 257, 100), [255, 255, 255]); // border is two pixels wide
-    assert_eq!(px(&q, 258, 100), [255, 0, 0]); // first interior pixel
-    assert_eq!(px(&q, 400, 201), [255, 255, 255]); // one-pixel bottom border
-    assert_eq!(px(&q, 400, 240), [0, 0, 0]); // console paper 0
 }
