@@ -358,14 +358,6 @@ fn run() -> Result<(), String> {
                         }
                         continue;
                     }
-                    if key == Keycode::Delete
-                        && !machine.queue.is_empty()
-                        && machine.mode == Mode::Dos
-                    {
-                        machine.queue.clear();
-                        machine.activity = Activity::Setup;
-                        continue;
-                    }
                     if key == Keycode::Escape {
                         // With a password set, Esc only clears the line (as the original
                         // always does) so it cannot be used to skip the prompt.
@@ -638,6 +630,7 @@ fn run() -> Result<(), String> {
         if old_activity != machine.activity {
             activity = Activities::new();
             activity.reseed(start.elapsed().as_nanos() as u64);
+            activity.warp = machine.warp;
             if machine.activity == Activity::Saver {
                 activity.start_saver(&machine.screen);
             }
@@ -699,7 +692,6 @@ fn run() -> Result<(), String> {
                 } else if let Some(name) = command.strip_prefix("@activity ") {
                     machine.activity = match name {
                         "saver" => Activity::Saver,
-                        "setup" => Activity::Setup,
                         _ => Activity::Shell,
                     };
                 } else if let Some(name) = command.strip_prefix("@key ") {
@@ -1092,6 +1084,21 @@ fn key_to_activity(key: Keycode) -> Key {
         Keycode::Q => Key::Char('q'),
         Keycode::Y => Key::Char('y'),
         Keycode::N => Key::Char('n'),
+        Keycode::Plus | Keycode::Equals | Keycode::KpPlus => Key::Char('+'),
+        Keycode::Minus | Keycode::KpMinus => Key::Char('-'),
+        Keycode::_1 | Keycode::Kp1 => Key::Char('1'),
+        Keycode::_2 | Keycode::Kp2 => Key::Char('2'),
+        Keycode::_3 | Keycode::Kp3 => Key::Char('3'),
+        Keycode::_4 | Keycode::Kp4 => Key::Char('4'),
+        Keycode::F3 => Key::Function(3),
+        Keycode::F4 => Key::Function(4),
+        Keycode::F5 => Key::Function(5),
+        Keycode::F6 => Key::Function(6),
+        Keycode::F9 => Key::Function(9),
+        Keycode::Home => Key::Home,
+        Keycode::End => Key::End,
+        Keycode::PageUp => Key::PageUp,
+        Keycode::PageDown => Key::PageDown,
         _ => Key::Other,
     }
 }

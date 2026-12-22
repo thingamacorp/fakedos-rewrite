@@ -33,12 +33,10 @@ pub enum Activity {
     Landmark,
     Defrag,
     Crash,
-    Pentagon,
     Saver,
     Invaders,
     Tetris,
     Turbo,
-    Setup,
 }
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -550,7 +548,6 @@ impl Machine {
             "TURBO" | "TURBO.EXE" | "TP" | "TPC" => {
                 self.queue.push_back(Action::SetActivity(Activity::Turbo))
             }
-            "SETUP" => self.queue.push_back(Action::SetActivity(Activity::Setup)),
             "PRINT" => {
                 self.line("Resident part of PRINT is loaded");
                 self.line("Printer queue is empty");

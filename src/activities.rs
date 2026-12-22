@@ -4,6 +4,7 @@ use crate::{
     graphics::{Font, Frame},
     invaders::Invaders,
     machine::Activity,
+    programs::{BenchKey, Program, Tones},
     screen::{Screen, PALETTE},
 };
 use std::collections::VecDeque;
@@ -19,6 +20,11 @@ pub enum Key {
     Escape,
     /// A letter key, lower case.
     Char(char),
+    Function(u8),
+    Home,
+    End,
+    PageUp,
+    PageDown,
     Other,
 }
 pub struct Activities {
@@ -28,9 +34,14 @@ pub struct Activities {
     saver_screen: Option<Screen>,
     invaders: Invaders,
     tetris: Faketris,
+    seed: u64,
+    /// Warp factor for the full-screen programs' delays; set by the frontend.
+    pub warp: u8,
+    /// Tones requested by a program, drained by the frontend.
+    pub tones: Tones,
     /// Set when the running activity ends by itself.
     pub done: bool,
-    seed: u64,
+    program: Option<Program>,
 }
 impl Default for Activities {
     fn default() -> Self {
@@ -47,8 +58,11 @@ impl Activities {
             saver_screen: None,
             invaders: Invaders::new(19912026),
             tetris: Faketris::new(19912026),
-            done: false,
             seed: 19912026,
+            warp: 5,
+            tones: Vec::new(),
+            done: false,
+            program: None,
         }
     }
     /// Start the games from a different random sequence.
@@ -60,6 +74,7 @@ impl Activities {
     pub fn take_sounds(&mut self) -> Vec<(f32, u64)> {
         let mut sounds = std::mem::take(&mut self.invaders.sounds);
         sounds.append(&mut self.tetris.sounds);
+        sounds.append(&mut self.tones);
         sounds
     }
     fn random(&mut self) -> u64 {
@@ -67,6 +82,17 @@ impl Activities {
         self.seed ^= self.seed >> 7;
         self.seed ^= self.seed << 17;
         self.seed
+    }
+    fn program(&mut self, activity: Activity) -> Option<&mut Program> {
+        if self.program.is_none() {
+            self.program = match activity {
+                Activity::Defrag => Some(Program::defrag(self.warp)),
+                Activity::Turbo => Some(Program::turbo(self.warp)),
+                Activity::Landmark => Some(Program::landmark(self.warp)),
+                _ => None,
+            };
+        }
+        self.program.as_mut()
     }
     pub fn start_saver(&mut self, screen: &Screen) {
         let mut snapshot = screen.clone();
@@ -86,6 +112,10 @@ impl Activities {
             Activity::Invaders => return self.invaders.key(key),
             _ => {}
         }
+        // The DOS programs have their own rules for Escape.
+        if let Some(program) = self.program(activity) {
+            return program.key(bench_key(key));
+        }
         if matches!(key, Key::Escape) {
             return true;
         }
@@ -94,12 +124,7 @@ impl Activities {
                 // cmdRunsaver exits on any queued key, not just escape.
                 return true;
             }
-            Activity::Landmark if self.ticks < 120 => self.ticks = 120,
-            Activity::Landmark
-            | Activity::Crash
-            | Activity::Pentagon
-            | Activity::Turbo
-            | Activity::Setup => return matches!(key, Key::Enter | Key::Space),
+            Activity::Crash => return matches!(key, Key::Enter | Key::Space),
             _ => {}
         }
         false
@@ -112,6 +137,11 @@ impl Activities {
     }
     pub fn tick(&mut self, activity: Activity) {
         self.ticks += 1;
+        let mut tones = std::mem::take(&mut self.tones);
+        if let Some(program) = self.program(activity) {
+            self.done |= program.tick(&mut tones);
+        }
+        self.tones = tones;
         match activity {
             // cmdRunsaver sleeps 0.05 seconds per step; frontend ticks at 60 Hz.
             Activity::Saver if self.ticks % 3 == 0 => {
@@ -150,18 +180,12 @@ impl Activities {
     pub fn render(&self, activity: Activity, frame: &mut Frame, font: &Font) {
         frame.clear(PALETTE[1]);
         match activity {
-            Activity::Landmark => {
-                // Title screen first (waits for a key in the original), then the main screen.
-                let screen = if self.ticks < 120 {
-                    landmark_title()
-                } else {
-                    landmark_main(((self.ticks - 120) as f64 / 180.0).min(1.0))
-                };
-                frame.screen(font, &screen, false, false);
+            Activity::Landmark | Activity::Defrag | Activity::Turbo => {
+                if let Some(program) = &self.program {
+                    frame.screen(font, program.screen(), false, false);
+                }
             }
-            Activity::Defrag => frame.screen(font, &defrag(self.ticks), false, false),
             Activity::Crash => frame.screen(font, &bluescreen(), false, false),
-            Activity::Pentagon => frame.screen(font, &pentagon(), false, false),
             Activity::Saver => {
                 if let Some(s) = &self.saver_screen {
                     frame.screen(font, s, false, false);
@@ -169,8 +193,6 @@ impl Activities {
             }
             Activity::Tetris => frame.screen(font, &self.tetris.screen(), false, false),
             Activity::Invaders => self.invaders.render(frame, font),
-            Activity::Turbo => frame.screen(font, &turbo_ide(), false, false),
-            Activity::Setup => frame.screen(font, &bios_summary(), false, false),
             Activity::Shell => {}
         }
     }
@@ -181,186 +203,28 @@ impl Activities {
 // col/row, attribute = fg | bg<<8), so they are rebuilt as Screen buffers and rendered with the
 // CP437 atlas. Addresses refer to the x86-64 slice of the original binary.
 // ---------------------------------------------------------------------------------------------
+fn bench_key(key: Key) -> BenchKey {
+    match key {
+        Key::Escape => BenchKey::Escape,
+        Key::Enter => BenchKey::Return,
+        Key::Char('+') | Key::PageUp => BenchKey::Faster,
+        Key::Char('-') | Key::Home => BenchKey::Slower,
+        Key::PageDown => BenchKey::VideoUp,
+        Key::End => BenchKey::VideoDown,
+        Key::Function(n) => BenchKey::Function(n),
+        Key::Char(c @ '1'..='4') => BenchKey::Cycle(c as u8 - b'1'),
+        _ => BenchKey::Other,
+    }
+}
+
 fn put(s: &mut Screen, col: usize, row: usize, text: &str, fg: u8, bg: u8) {
     s.at(col - 1, row - 1, text, fg, bg);
-}
-fn fill_row(s: &mut Screen, row: usize, fg: u8, bg: u8) {
-    put(s, 1, row, &" ".repeat(80), fg, bg);
 }
 fn filled(fg: u8, bg: u8) -> Screen {
     let mut s = Screen::new(80, 25);
     s.fg = fg;
     s.bg = bg;
     s.clear();
-    s
-}
-
-/// cmdLandmark title screen, 0x1000c1d90. Logo rows are the literal cstrings (CP437 0x04 =
-/// diamond) written from row 1, magenta (13); the "S y s t e m ..." captions continue rows 8/10.
-pub fn landmark_title() -> Screen {
-    let d = '\u{2666}';
-    let logo = [
-        "                    D",
-        "                  DD DD",
-        "                DDDD   DD",
-        "              DDDDDD     DD",
-        "            DDDDDDDD      DDD",
-        "          DDD  DDDDD    DDD  DD",
-        "        DDDDD    DDD  DDDDD    DD",
-        "      DDDDDDD      DDDDDDDD      DD ",
-        "       DDDDDD     DD DDDDDD     DD",
-        "         DDDD   DD     DDDD   DD    ",
-        "           DD DD         DD DD",
-        "             D             D",
-    ];
-    let mut s = filled(7, 0);
-    for (i, l) in logo.iter().enumerate() {
-        put(&mut s, 1, i + 1, &l.replace('D', &d.to_string()), 13, 0);
-    }
-    // Captions continue on the same line as logo rows 8 and 10 (written with write(), not writeln).
-    let c8 = logo[7].chars().count();
-    put(
-        &mut s,
-        1 + c8,
-        8,
-        "   S y s t e m  S p e e d  T e s t  ",
-        7,
-        0,
-    );
-    let c10 = logo[9].chars().count();
-    put(&mut s, 1 + c10, 10, "          V e r s i o n  6.00", 7, 0);
-    let text = [
-        (
-            15,
-            "         Copyright (C) 1993 Landmark Research International Corporation ",
-        ),
-        (
-            16,
-            "                                Licensed to Herr Schibulski             ",
-        ),
-        (
-            18,
-            "          Valid command-line switches for this program are as follows:  ",
-        ),
-        (
-            20,
-            "                     /b  - bypass this initial screen                   ",
-        ),
-        (
-            21,
-            "                     /nv - don't perform initial video test             ",
-        ),
-        (
-            22,
-            "                     /q  - run in quiet mode (no sound)                 ",
-        ),
-        (
-            23,
-            "                     /xx - run for 'xx' seconds, then exit              ",
-        ),
-    ];
-    for (r, t) in text {
-        put(&mut s, 1, r, t, 7, 0);
-    }
-    put(
-        &mut s,
-        1,
-        25,
-        "                  Press a key or a mouse button to continue...                 ",
-        0,
-        7,
-    );
-    s
-}
-
-/// drawMainScreen, 0x1000c33a0. Fixed geometry (rows, boxes, bar glyphs 0xdb, axes) is from the
-/// binary; the numbers shown (CPU/FPU/video scores, type strings) come from timing loops in the
-/// original and are GUESSES here. `progress` (0..=1) grows the bars.
-pub fn landmark_main(progress: f64) -> Screen {
-    let mut s = filled(15, 4);
-    put(
-        &mut s,
-        1,
-        1,
-        " System Speed Test for FakeDOS '95 Computer                                     ",
-        7,
-        0,
-    );
-    put(
-        &mut s,
-        1,
-        2,
-        " (c) 1993 by Dr. K. Blume, Germany                                              ",
-        7,
-        0,
-    );
-    // Result box: cols 31..76, rows 4..10, CP437 double frame; fg 0xb/0xe chosen by a threshold
-    // compare in the original (0xe assumed), bg 0.
-    let (frame_fg, frame_bg) = (14, 0);
-    put(
-        &mut s,
-        31,
-        4,
-        &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(45)),
-        frame_fg,
-        frame_bg,
-    );
-    let inner = [
-        (
-            5,
-            " CPU Type : INTEL Pentium I  ",
-            "    This computer performs like a",
-        ),
-        (6, " CPU Clock: 166 MHz", ""),
-        (7, " FPU Type : Built-in", ""),
-        (8, " Video    : VGA", "        FLOWER SYSTEMS UNLIMITED"),
-        (9, "", "  Contact us right away for more details!"),
-    ];
-    for (r, left, text) in inner {
-        put(&mut s, 1, r, &format!("{left:<30}"), 15, 4);
-        put(
-            &mut s,
-            31,
-            r,
-            &format!("\u{2551}{text:<45}\u{2551}"),
-            frame_fg,
-            frame_bg,
-        );
-    }
-    put(&mut s, 1, 10, " Scale    :                   ", 15, 4);
-    put(
-        &mut s,
-        31,
-        10,
-        &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(45)),
-        frame_fg,
-        frame_bg,
-    );
-    let axis = "        0    1000  2000  3000  4000  5000  6000  7000  8000  9000  10000";
-    let rule = format!("        \u{251c}{}\u{2524}", "\u{2500}".repeat(61));
-    for (axis_row, label, score) in [(12, "   CPU :", 3400.0), (16, "   FPU :", 2100.0)] {
-        put(&mut s, 1, axis_row, axis, 15, 4);
-        put(&mut s, 1, axis_row + 1, &rule, 15, 4);
-        put(&mut s, 1, axis_row + 2, label, 15, 4);
-        let shown = score * progress;
-        let n = ((shown / 10000.0) * 60.0) as usize;
-        put(&mut s, 9, axis_row + 2, &"\u{2588}".repeat(n), 14, 4);
-        put(&mut s, 10 + n, axis_row + 2, &format!("{shown:4.0}"), 15, 4);
-    }
-    put(&mut s, 1, 20, axis, 15, 4);
-    put(&mut s, 1, 21, &rule, 15, 4);
-    put(&mut s, 1, 22, " Video :", 15, 4);
-    let n = ((900.0 * progress / 10000.0) * 60.0) as usize;
-    put(&mut s, 9, 22, &"\u{2588}".repeat(n), 14, 4);
-    fill_row(&mut s, 25, 7, 0);
-    put(
-        &mut s,
-        1,
-        25,
-        "          F3/F4=CPU/FPU Scale  F5/F6=Vid Scale  F9=Retest  F10=Sound  ESC=End",
-        7,
-        0,
-    );
     s
 }
 
@@ -395,270 +259,6 @@ pub fn bluescreen() -> Screen {
     s
 }
 
-/// defragRenderCell 0x1000620b0 packs, per cell state 0..=4 (default 7/9/0xfe):
-/// glyph 0xfe,0xfe,'X','r','W'; fg 7,1,15,15,15; bg 9,14,1,14,14 (read from the three movabs
-/// constants 0x577258fefe / 0xf0f0f0107 / 0xe0e010e09). The state -> meaning mapping below
-/// (0 used... 4 writing) follows the legend order at 0x100063190 and is partly a GUESS.
-const DEFRAG_CELL: [(char, u8, u8); 5] = [
-    ('\u{25a0}', 7, 9),
-    ('\u{25a0}', 1, 14),
-    ('X', 15, 1),
-    ('r', 15, 14),
-    ('W', 15, 14),
-];
-
-/// cmdDefrag screen, 0x10005fb50 and helpers. Geometry from the calls: top bar row 1 (fg15/bg0,
-/// 0x100060b10, "Esc=Stop Defrag " at 0x100148400), bottom bar row 25 (fg12/bg0, "Microsoft
-/// Defrag " at 0x100061b90), " Status " frame col 1,row 18, 39x6 (0x100060ec2), " Legend " frame
-/// col 41,row 18, 38x6 (0x1000631cb), 0x50c = 1292 clusters (0x10005fc03). Map layout
-/// (columns/rows) and progress pacing are GUESSES.
-pub fn defrag(ticks: u64) -> Screen {
-    let mut s = filled(7, 0);
-    fill_row(&mut s, 1, 15, 0);
-    put(&mut s, 1, 1, " Optimize", 15, 0);
-    put(&mut s, 64, 1, "Esc=Stop Defrag ", 15, 0);
-    let total = 1292u64;
-    let done = (ticks * 6).min(total);
-    for i in 0..(78 * 15) as u64 {
-        let (x, y) = (2 + (i % 78) as usize, 3 + (i / 78) as usize);
-        let state = if i * total / (78 * 15) < done {
-            0
-        } else if i % 11 == 0 {
-            3
-        } else {
-            1
-        };
-        let (g, fg, bg) = DEFRAG_CELL[state];
-        put(&mut s, x, y, &g.to_string(), fg, bg);
-    }
-    frame(&mut s, 1, 18, 39, 6, " Status ");
-    let pct = (done * 100 / total) as usize;
-    let secs = ticks / 60;
-    put(&mut s, 3, 19, &format!("Cluster {done}"), 7, 0);
-    put(
-        &mut s,
-        3,
-        20,
-        &format!(
-            "{}{}",
-            "\u{2588}".repeat(pct * 30 / 100),
-            "\u{2591}".repeat(30 - pct * 30 / 100)
-        ),
-        7,
-        0,
-    );
-    put(&mut s, 3, 21, &format!("{pct}%"), 7, 0);
-    put(
-        &mut s,
-        3,
-        22,
-        &format!(
-            "Elapsed Time: {}:{:02}:{:02}",
-            secs / 3600,
-            secs / 60 % 60,
-            secs % 60
-        ),
-        7,
-        0,
-    );
-    put(&mut s, 3, 23, "Full Optimization", 7, 0);
-    frame(&mut s, 41, 18, 38, 6, " Legend ");
-    let legend = [
-        (19, 1, " - Used"),
-        (20, 0, " - Unused"),
-        (21, 3, " - Reading"),
-        (22, 4, " - Writing"),
-        (19, 2, " - Bad"),
-        (20, 2, " - Unmovable"),
-    ];
-    for (i, (r, st, t)) in legend.iter().enumerate() {
-        let col = if i < 4 { 43 } else { 62 };
-        let (g, fg, bg) = DEFRAG_CELL[*st];
-        put(&mut s, col, *r, &g.to_string(), fg, bg);
-        put(&mut s, col + 1, *r, t, 7, 0);
-    }
-    put(&mut s, 43, 23, "Drive C:    1 block = 1 cluster", 7, 0);
-    fill_row(&mut s, 25, 12, 0);
-    put(&mut s, 1, 25, " Microsoft Defrag ", 12, 0);
-    s
-}
-
-fn frame(s: &mut Screen, col: usize, row: usize, w: usize, h: usize, title: &str) {
-    put(
-        s,
-        col,
-        row,
-        &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(w - 2)),
-        7,
-        0,
-    );
-    for r in 1..h - 1 {
-        put(
-            s,
-            col,
-            row + r,
-            &format!("\u{2502}{}\u{2502}", " ".repeat(w - 2)),
-            7,
-            0,
-        );
-    }
-    put(
-        s,
-        col,
-        row + h - 1,
-        &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(w - 2)),
-        7,
-        0,
-    );
-    put(s, col + (w - title.chars().count()) / 2, row, title, 15, 0);
-}
-
-/// cmdPentagon after the password prompt (0x1000c1970): black screen, lines written with
-/// writeln. "ACCESS DENIED" replaces the invented DoD banner; the earlier banner text had no
-/// support in the binary (strings: "Initializing modem.....", "ATDT 0,0015552318374",
-/// "Wait while initializing logon procedure.......", "Connect to US headquarters",
-/// "Enter password: ", "Access denied" + "NO CARRIER" pattern at 0x1000c1cb4/0x1000c1cdd).
-pub fn pentagon() -> Screen {
-    let mut s = filled(7, 0);
-    for (i, t) in [
-        "Initializing modem.....",
-        "ATDT 0,0015552318374",
-        "Wait while initializing logon procedure.......",
-        "Connect to US headquarters",
-        "Enter password: ",
-        "Access denied",
-        "NO CARRIER",
-    ]
-    .iter()
-    .enumerate()
-    {
-        put(&mut s, 1, i + 1, t, 7, 0);
-    }
-    s
-}
-
-/// BIOS POST summary table (runBiosPost / bootDOSOnce, cstrings at 0x10014c150..). The original has
-/// no "CMOS SETUP UTILITY" menu at all (no such strings; `SETUP` is not a dispatch command, only a
-/// config-file comment mentions it), so the previous invented menu was removed and DEL shows this
-/// summary instead. What DEL really does in the original is UNVERIFIED.
-pub fn bios_summary() -> Screen {
-    let mut s = filled(7, 0);
-    put(&mut s, 1, 1, "  AWARD Modular BIOS v4.50PG", 7, 0);
-    put(
-        &mut s,
-        1,
-        2,
-        "  Copyright (C) 1994-95, Award Software, Inc.",
-        7,
-        0,
-    );
-    let rows = [
-        " CPU-Type      : Pentium                   Base Memory   :      640 K ",
-        " Co-Processor  : Installed                 Ext. Memory   :    31744 K ",
-        " CPU Clock     : 166 Mhz                   Cache Memory  :      256 K ",
-        " Diskette Drive A : 1.44 MB, 3,5in.        Display Type      :  EGA/VGA",
-        " Diskette Drive B : None                    Serial Port(s)    :  3F8 2F8",
-        " Pri. Master Disk : User Type,  730 MB      Parallel Port(s)  :  3BC    ",
-        " Sec. Master Disk : User Type, 2111 MB                                  ",
-        " Pri. Slave Disk  : User Type, 1277 MB                                  ",
-        " Sec. Slave Disk  : None                                                ",
-        "Pipelined Burst Cache SRAM",
-    ];
-    for (i, r) in rows.iter().enumerate() {
-        put(&mut s, 1, 5 + i, r, 7, 0);
-    }
-    put(&mut s, 1, 24, "Press DEL to enter SETUP", 7, 0);
-    put(&mut s, 1, 25, "11/20/95-TRITON-PI-5XTP4-00", 7, 0);
-    s
-}
-
-/// Turbo Pascal IDE, tpDrawIDE 0x10007c430 / tpDrawMenuBar 0x1000848f0 / tpDrawEditTitleBar
-/// 0x100084aa0 / tpDrawStatusBar 0x100083c60. Evidence: row 1 fillRow fg0/bg7 menu bar with menu
-/// text via tpPutText(col 2.., fg0, bg7) and hot-letters in fg4; rows 2..24 edit window
-/// fg7/bg1 (fillRow(2,7,1)); title "FDOS.PAS" / "NONAME00" in the frame; row 25 status bar
-/// fg0/bg7 with fg4 hot keys; welcome string at 0x100148d10. Menu item names, frame glyph
-/// placement and the source listing are GUESSES (not decoded).
-pub fn turbo_ide() -> Screen {
-    let mut s = filled(7, 1);
-    fill_row(&mut s, 1, 0, 7);
-    let mut col = 2;
-    for name in [
-        "File", "Edit", "Search", "Run", "Compile", "Debug", "Tools", "Options", "Window", "Help",
-    ] {
-        let mut chars = name.chars();
-        let first = chars.next().unwrap().to_string();
-        put(&mut s, col, 1, &first, 4, 7);
-        put(&mut s, col + 1, 1, chars.as_str(), 0, 7);
-        col += name.len() + 2;
-    }
-    let (w, h) = (80usize, 23usize);
-    put(
-        &mut s,
-        1,
-        2,
-        &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(w - 2)),
-        7,
-        1,
-    );
-    for r in 1..h - 1 {
-        put(
-            &mut s,
-            1,
-            2 + r,
-            &format!("\u{2551}{}\u{2551}", " ".repeat(w - 2)),
-            7,
-            1,
-        );
-    }
-    put(
-        &mut s,
-        1,
-        2 + h - 1,
-        &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(w - 2)),
-        7,
-        1,
-    );
-    put(&mut s, 33, 2, " FDOS.PAS ", 15, 1);
-    put(&mut s, 1, 3, "\u{2551}", 7, 1);
-    for (i, l) in [
-        "program FakeDOS;",
-        "",
-        "uses Crt;",
-        "",
-        "begin",
-        "  Writeln('May the FAKE be with you!');",
-        "  Readln;",
-        "end.",
-    ]
-    .iter()
-    .enumerate()
-    {
-        put(&mut s, 3, 4 + i, l, 14, 1);
-    }
-    put(
-        &mut s,
-        3,
-        23,
-        "Welcome to Turbo Pascal.  Press F10 to activate the menus.",
-        7,
-        1,
-    );
-    fill_row(&mut s, 25, 0, 7);
-    put(&mut s, 2, 25, "F1", 4, 7);
-    put(&mut s, 5, 25, "Help", 0, 7);
-    put(&mut s, 11, 25, "F2", 4, 7);
-    put(&mut s, 14, 25, "Save", 0, 7);
-    put(&mut s, 20, 25, "F3", 4, 7);
-    put(&mut s, 23, 25, "Open", 0, 7);
-    put(&mut s, 29, 25, "Alt-F9", 4, 7);
-    put(&mut s, 36, 25, "Compile", 0, 7);
-    put(&mut s, 45, 25, "F9", 4, 7);
-    put(&mut s, 48, 25, "Make", 0, 7);
-    put(&mut s, 55, 25, "F10", 4, 7);
-    put(&mut s, 59, 25, "Menu", 0, 7);
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,38 +286,10 @@ mod tests {
             .collect()
     }
     #[test]
-    fn landmark_title_rows_match_binary_order() {
-        let s = landmark_title();
-        assert!(row(&s, 8).contains("S y s t e m  S p e e d  T e s t"));
-        assert!(row(&s, 10).contains("V e r s i o n  6.00"));
-        assert!(
-            row(&s, 15).contains("Copyright (C) 1993 Landmark Research International Corporation")
-        );
-        assert!(row(&s, 25)
-            .trim()
-            .starts_with("Press a key or a mouse button"));
-        assert_eq!((s.cells[24 * 80 + 20].fg, s.cells[24 * 80 + 20].bg), (0, 7));
-    }
-    #[test]
-    fn landmark_main_matches_fixed_geometry() {
-        let s = landmark_main(1.0);
-        assert!(row(&s, 1).starts_with(" System Speed Test for FakeDOS '95 Computer"));
-        assert_eq!(s.cells[3 * 80 + 30].ch, '\u{2554}');
-        assert!(row(&s, 20).contains("10000"));
-        assert!(row(&s, 25).contains("F3/F4=CPU/FPU Scale"));
-        assert_eq!(s.cells[0].bg, 0);
-        assert_eq!(s.cells[5 * 80].bg, 4);
-    }
-    #[test]
     fn bluescreen_uses_recovered_text() {
         let s = bluescreen();
         assert!(row(&s, 10).contains("0028:C0011E36 in VXD VMM(01) +"));
         assert!(row(&s, 11).contains("00010E36."));
         assert_eq!(s.cells[0].bg, 1);
-    }
-    #[test]
-    fn pentagon_ends_with_original_lines() {
-        let s = pentagon();
-        assert_eq!(row(&s, 2).trim(), "ATDT 0,0015552318374");
     }
 }

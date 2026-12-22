@@ -7,6 +7,7 @@ pub mod graphics;
 pub mod guest;
 pub mod invaders;
 pub mod machine;
+pub mod programs;
 pub mod reference;
 pub mod screen;
 pub mod screensaver;
