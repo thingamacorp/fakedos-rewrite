@@ -1,6 +1,7 @@
 pub mod activities;
 pub mod audio;
 pub mod faketris;
+pub mod gem;
 pub mod ghost;
 pub mod graphics;
 pub mod guest;
@@ -12,3 +13,4 @@ pub mod screensaver;
 pub mod settings;
 pub mod unixfs;
 pub mod vfs;
+pub mod win95;

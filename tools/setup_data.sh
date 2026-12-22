@@ -20,7 +20,7 @@ binary=$app/Contents/MacOS/FakeDOS
 mkdir -p "$local_dir/recovered"
 "$objdump" --macho --arch=x86_64 --disassemble "$binary" > "$local_dir/fakedos-disassembly.txt"
 for step in analyze_original recover_filesystem recover_debian_fs recover_text \
-            recover_ghost recover_dispatch recover_unix_dispatch recover_art export_reference; do
+            recover_ghost recover_dispatch recover_unix_dispatch recover_art recover_gem export_reference; do
     echo "== $step"
     "$python" "tools/$step.py" > /dev/null
 done

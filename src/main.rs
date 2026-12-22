@@ -1,12 +1,14 @@
 use fakedos::{
-    activities::{self, Activities, Key},
+    activities::{Activities, Key},
     audio::Audio,
+    gem::Gem,
     graphics::{Font, Frame},
     machine::{self, Action, Activity, Machine, Mode},
     reference::{self, Reference},
     screensaver::{self, InputWatch, Launch},
     settings::{self, ExitPrompt, Settings},
     vfs::Filesystem,
+    win95::{Outcome, Win95},
 };
 use sdl3::{
     event::Event,
@@ -217,8 +219,7 @@ fn run() -> Result<(), String> {
     let mut script_wait = Instant::now();
     let mut snapshot: Option<PathBuf> = None;
     let mut last_script = Instant::now();
-    let mut desktop_menu = false;
-    let mut desktop_window: Option<String> = None;
+    let mut desktop = Desktop::None;
     let mut mouse = (0, 0);
     let mut frame = Frame::new(640, 400);
     let mut frames = 0;
@@ -345,10 +346,8 @@ fn run() -> Result<(), String> {
                         continue;
                     }
                     if matches!(machine.mode, Mode::Windows | Mode::Atari) {
-                        if key == Keycode::Escape {
+                        if desktop.key(key) {
                             machine.boot(Mode::Dos);
-                            desktop_menu = false;
-                            desktop_window = None;
                         }
                         continue;
                     }
@@ -425,6 +424,9 @@ fn run() -> Result<(), String> {
                     if let Some(prompt) = exit_prompt.as_mut() {
                         prompt.type_text(&mut machine.screen, &text);
                         last_input = now;
+                    } else if let Desktop::Windows(w) = &mut desktop {
+                        w.text_input(&text);
+                        last_input = now;
                     } else if !swallow_text
                         && machine.queue.is_empty()
                         && machine.activity == Activity::Shell
@@ -437,56 +439,29 @@ fn run() -> Result<(), String> {
                 }
                 Event::MouseMotion { x, y, .. } => {
                     mouse = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
+                    desktop.pointer_moved(mouse, &font);
                 }
                 Event::MouseButtonDown { x, y, clicks, .. }
                     if matches!(machine.mode, Mode::Windows | Mode::Atari) =>
                 {
-                    let (x, y) = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
+                    let at = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
                     // GUESS: a click takes a desktop over from its ghost like a key.
                     if guest_run.take().is_some() {
                         ghost_running = false;
                         ghost_post = false;
                         planner.reset();
                     }
-                    if machine.mode == Mode::Windows
-                        && y >= frame.height as i32 - 28
-                        && (2..56).contains(&x)
-                    {
-                        desktop_menu = !desktop_menu;
-                    } else if desktop_menu {
-                        if x >= 170 || y >= frame.height as i32 - 28 {
-                            desktop_menu = false;
-                        } else if y >= activities::W95_SHUTDOWN_MIN_Y {
-                            machine.boot(Mode::Dos);
-                            desktop_menu = false;
-                        } else {
-                            desktop_window = Some("Programs".into());
-                            desktop_menu = false;
-                        }
-                    } else if desktop_window.is_some() && {
-                        let (bx, by, bw, bh) = if machine.mode == Mode::Windows {
-                            activities::W95_CLOSE_BOX
-                        } else {
-                            activities::GEM_CLOSE_BOX
-                        };
-                        x >= bx && x < bx + bw && y >= by && y < by + bh
-                    } {
-                        desktop_window = None;
-                    } else if machine.mode == Mode::Windows && x < 80 && y < 231 {
-                        // Three icons, 75px pitch from y=6 (renderScene); titles from the icon table.
-                        desktop_window = Some(
-                            ["My Computer", "Network Neighborhood", "Recycle Bin"]
-                                [(y as usize / 75).min(2)]
-                            .into(),
-                        );
-                    } else if machine.mode == Mode::Atari {
-                        if let Some(index) =
-                            activities::gem_desk_icon_at(x, y).filter(|_| clicks >= 2)
-                        {
-                            // GUESS: SDL's double-click timing substitutes for GEM's
-                            // configurable threshold; the resulting window is still a placeholder.
-                            desktop_window = Some(activities::GEM_DESK_ICONS[index].0.into());
-                        }
+                    last_input = now;
+                    if desktop.mouse_down(at, clicks, &font, &machine.fs) {
+                        machine.boot(Mode::Dos);
+                    }
+                }
+                Event::MouseButtonUp { x, y, .. }
+                    if matches!(machine.mode, Mode::Windows | Mode::Atari) =>
+                {
+                    let at = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
+                    if desktop.mouse_up(at, &font) {
+                        machine.boot(Mode::Dos);
                     }
                 }
                 _ => {}
@@ -494,6 +469,26 @@ fn run() -> Result<(), String> {
         }
         if machine.exited {
             break;
+        }
+        // Each entry into a desktop mode starts a fresh session.
+        match (&desktop, machine.mode) {
+            (Desktop::Windows(_), Mode::Windows) | (Desktop::Atari(_), Mode::Atari) => {}
+            (_, Mode::Windows) => {
+                desktop = Desktop::Windows(Box::new(Win95::new(&options.data, now, machine.warp)))
+            }
+            (_, Mode::Atari) => desktop = Desktop::Atari(Box::new(Gem::new(&options.data))),
+            _ => desktop = Desktop::None,
+        }
+        if let Desktop::Windows(w) = &mut desktop {
+            match w.update(now, &machine.fs) {
+                Some(Outcome::Click) => {
+                    if let (true, Some(a)) = (machine.sound, &audio) {
+                        a.click();
+                    }
+                }
+                Some(Outcome::Exit) => machine.boot(Mode::Dos),
+                None => {}
+            }
         }
         if let Some((deadline, _, choice)) = boot_menu {
             if now >= deadline {
@@ -671,11 +666,31 @@ fn run() -> Result<(), String> {
                                 machine.screen.clear();
                             }
                         }
-                    } else if matches!(key, Key::Escape)
-                        && matches!(machine.mode, Mode::Windows | Mode::Atari)
+                    } else if matches!(machine.mode, Mode::Windows | Mode::Atari) {
+                        let code = match key {
+                            Key::Enter => Keycode::Return,
+                            Key::Escape => Keycode::Escape,
+                            _ => Keycode::Space,
+                        };
+                        if desktop.key(code) {
+                            machine.boot(Mode::Dos);
+                        }
+                    }
+                } else if let Some(args) = command.strip_prefix("@click ") {
+                    // "@click X Y [CLICKS]": press and release on the desktop, in canvas pixels.
+                    let mut n = args.split_whitespace().map(str::parse::<i32>);
+                    let (Some(Ok(x)), Some(Ok(y))) = (n.next(), n.next()) else {
+                        return Err("Invalid @click".into());
+                    };
+                    let clicks = n.next().and_then(Result::ok).unwrap_or(1) as u8;
+                    mouse = (x, y);
+                    desktop.pointer_moved(mouse, &font);
+                    if desktop.mouse_down(mouse, clicks, &font, &machine.fs)
+                        || desktop.mouse_up(mouse, &font)
                     {
                         machine.boot(Mode::Dos);
                     }
+                    script_wait = now + Duration::from_millis(100);
                 } else if command == "@quit" {
                     break 'app;
                 } else {
@@ -820,14 +835,7 @@ fn run() -> Result<(), String> {
         if machine.activity != Activity::Shell {
             activity.render(machine.activity, &mut frame, &font);
         } else if matches!(machine.mode, Mode::Windows | Mode::Atari) {
-            activities::desktop(
-                machine.mode,
-                &mut frame,
-                &font,
-                desktop_menu,
-                desktop_window.as_deref(),
-                mouse,
-            );
+            desktop.render(&mut frame, &font, mouse);
         } else {
             let mut shown = machine.screen.clone();
             if let Some((deadline, duration, choice)) = boot_menu {
@@ -932,6 +940,73 @@ fn configure(path: Option<PathBuf>) -> Result<(), String> {
 fn message_box(text: &str) {
     use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
     let _ = show_simple_message_box(MessageBoxFlag::INFORMATION, "FakeDOS", text, None);
+}
+
+/// The graphical session of the current mode, if any.
+enum Desktop {
+    None,
+    Windows(Box<Win95>),
+    Atari(Box<Gem>),
+}
+impl Desktop {
+    /// The methods returning `bool` ask for a return to DOS with `true`.
+    fn key(&mut self, key: Keycode) -> bool {
+        match self {
+            // Escape first closes menus and dialogs, then leaves the desktop.
+            Desktop::Windows(w) => match key {
+                Keycode::Escape => !w.escape(),
+                Keycode::Return => w.enter().is_some(),
+                Keycode::Backspace => {
+                    w.backspace();
+                    w.safe_screen_input()
+                }
+                _ => w.safe_screen_input(),
+            },
+            Desktop::Atari(g) => match key {
+                Keycode::Escape => !g.escape(),
+                Keycode::Return => {
+                    g.enter();
+                    false
+                }
+                _ => false,
+            },
+            Desktop::None => key == Keycode::Escape,
+        }
+    }
+    fn pointer_moved(&mut self, (x, y): (i32, i32), font: &Font) {
+        match self {
+            Desktop::Windows(w) => w.pointer_moved(x, y, font),
+            Desktop::Atari(g) => g.pointer_moved(x, y),
+            Desktop::None => {}
+        }
+    }
+    fn mouse_down(&mut self, (x, y): (i32, i32), clicks: u8, font: &Font, fs: &Filesystem) -> bool {
+        match self {
+            Desktop::Windows(w) => w.mouse_down(x, y, clicks, font, fs) == Some(Outcome::Exit),
+            Desktop::Atari(g) => {
+                g.mouse_down(x, y, clicks);
+                false
+            }
+            Desktop::None => false,
+        }
+    }
+    fn mouse_up(&mut self, (x, y): (i32, i32), font: &Font) -> bool {
+        match self {
+            Desktop::Windows(w) => w.mouse_up(x, y, font) == Some(Outcome::Exit),
+            Desktop::Atari(g) => {
+                g.mouse_up(x, y);
+                false
+            }
+            Desktop::None => false,
+        }
+    }
+    fn render(&self, frame: &mut Frame, font: &Font, mouse: (i32, i32)) {
+        match self {
+            Desktop::Windows(w) => w.render(frame, font, mouse),
+            Desktop::Atari(g) => g.render(frame, font, mouse),
+            Desktop::None => {}
+        }
+    }
 }
 
 fn submit(machine: &mut Machine, input: &mut String) {

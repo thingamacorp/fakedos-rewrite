@@ -66,6 +66,7 @@ def export():
         raw = zlib.decompress(source.read_bytes(), -15)
         if len(raw) != 768 + 640 * 480:
             raise ValueError(f"Unexpected indexed image size: {source}")
+        (destination.parent / (source.stem + ".raw")).write_bytes(raw)
         image = Image.frombytes("P", (640, 480), raw[768:])
         image.putpalette(raw[:768])
         image.convert("RGB").save(destination.parent / (source.stem + ".png"))

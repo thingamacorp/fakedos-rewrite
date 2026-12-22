@@ -332,47 +332,58 @@ fn px(f: &fakedos::graphics::Frame, x: usize, y: usize) -> [u8; 3] {
 #[ignore = "requires privately recovered original data"]
 fn windows95_desktop_matches_recovered_geometry() {
     use fakedos::{
-        activities,
         graphics::{Font, Frame},
+        win95::Win95,
     };
     let font = Font::load(&reference::default_data()).unwrap();
+    let vfs = fakedos::vfs::Filesystem::default();
     let mut f = Frame::new(640, 480);
-    activities::desktop(Mode::Windows, &mut f, &font, false, None, (600, 300));
+    // No pictures from an empty directory: the session starts on the desktop.
+    let now = std::time::Instant::now();
+    let mut win = Win95::new(std::path::Path::new("/nonexistent"), now, 10);
+    win.render(&mut f, &font, (600, 300));
     assert_eq!(px(&f, 500, 200), [0, 128, 128]); // palette index 6
     assert_eq!(px(&f, 300, 465), [192, 192, 192]); // taskbar fill(0,452,640,28,7)
     assert_eq!(px(&f, 300, 452), [255, 255, 255]); // top highlight
     assert_eq!(px(&f, 4, 470), [192, 192, 192]); // Start button face (clear of flag16 and text)
     assert_eq!(px(&f, 2, 456), [255, 255, 255]); // raised bevel (2,456,54,22)
     assert_eq!(px(&f, 573, 456), [128, 128, 128]); // thinSunken clock well
-                                                   // The long icon caption must be fully on-screen and rendered on two lines.
+
+    // The long icon caption wraps onto two lines at a 12px pitch, fully on screen.
     let ui = font.face("windows");
     let mut label = Frame::new(640, 480);
     label.clear([0, 128, 128]);
-    for (text, y) in [("Network", 116), ("Neighborhood", 127)] {
-        let width = ui.text_width(text);
-        assert!(width <= 78, "{text} would extend past the left edge");
-        label.text(&ui, text, 39 - width / 2, y, [255, 255, 255]);
+    for (text, y) in [("Network", 116), ("Neighborhood", 128)] {
+        let box_width = ui.text_width(text) - 1 + 4;
+        assert!(box_width <= 78, "{text} would extend past the left edge");
+        label.text(&ui, text, 39 - box_width / 2 + 2, y, [255, 255, 255]);
     }
-    for y in 116..138 {
+    for y in 116..140 {
         for x in 0..80 {
             assert_eq!(px(&f, x, y), px(&label, x, y), "caption pixel at {x},{y}");
         }
     }
-    activities::desktop(Mode::Windows, &mut f, &font, true, None, (600, 300));
+    win.mouse_down(20, 465, 1, &font, &vfs);
+    win.render(&mut f, &font, (600, 300));
     assert_eq!(px(&f, 100, 440), [192, 192, 192]); // Start menu panel above the taskbar
 }
 #[test]
 #[ignore = "requires privately recovered original data"]
 fn gem_and_ql_render_without_panicking() {
     use fakedos::{
-        activities,
+        gem::Gem,
         graphics::{Font, Frame},
         screen::Screen,
     };
     let font = Font::load(&reference::default_data()).unwrap();
     let mut f = Frame::new(640, 400);
-    activities::desktop(Mode::Atari, &mut f, &font, false, Some("HARD DISK"), (5, 5));
+    let mut gem = Gem::new(&reference::default_data());
+    gem.mouse_down(30, 40, 2); // open drive A:
+    gem.render(&mut f, &font, (5, 30));
     assert_eq!(px(&f, 600, 10), [255, 255, 255]); // menu bar fill(0,0,640,19,15)
+    assert_eq!(px(&f, 600, 21), [255, 255, 255]); // dither: white where x+y is odd
+    assert_eq!(px(&f, 601, 21), [0, 0, 0]);
+    assert_eq!(px(&f, 104, 36), [0, 0, 0]); // first window at (104,36)
     let mut q = Frame::new(512, 256);
     let mut s = Screen::new(85, 25);
     s.write("> ");
