@@ -89,6 +89,17 @@ impl Font {
             sprites: Arc::new(sprites),
         })
     }
+    /// Empty glyphs, for tests that need geometry only.
+    #[cfg(test)]
+    pub fn blank() -> Self {
+        Self {
+            bits: Arc::new(vec![0; 4096]),
+            lookup: Arc::default(),
+            faces: Arc::default(),
+            active_face: None,
+            sprites: Arc::default(),
+        }
+    }
     pub fn face(&self, name: &'static str) -> Self {
         let mut font = self.clone();
         font.active_face = Some(name);

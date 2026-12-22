@@ -71,7 +71,7 @@ crash
 @fullscreen
 @key escape
 boot atari
-@wait 100
+@wait 4000
 @capture 19-atari.png
 @key escape
 boot ql

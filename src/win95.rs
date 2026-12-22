@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod demo;
+
 /// W95Canvas palette (the 16 VGA colours in Windows order).
 const C: [[u8; 3]; 16] = [
     [0, 0, 0],
@@ -83,6 +85,8 @@ enum Action {
         name: String,
         path: String,
     },
+    /// A file on the fake disk: anything but COMMAND crashes Windows.
+    Execute(String),
     FloppyA,
     Network,
     NewHardware,
@@ -197,7 +201,7 @@ fn folder_items(path: &str, fs: &Filesystem) -> Vec<Item> {
             "EXE" | "COM" | "BAT" => "program",
             _ => "document",
         };
-        program(&name, icon, &format!("{base}\\{name}"))
+        item(&name, icon, Action::Execute(name.clone()))
     });
     dirs.chain(files).collect()
 }
@@ -465,8 +469,15 @@ const DRIVER_CHOICES: [&str; 4] = [
 enum Phase {
     Starting(Instant),
     Desktop,
-    ShuttingDown { restart: bool, until: Instant },
+    ShuttingDown {
+        restart: bool,
+        until: Instant,
+    },
     SafeToTurnOff(Instant),
+    /// The blue screen (w95Bluescreen 0x100096400), until a key or this instant.
+    Bluescreen(Instant),
+    /// The shutdown picture at the end of AutoMode's demo.
+    Leaving(Instant),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -523,6 +534,7 @@ pub struct Win95 {
     start_picture: Option<Picture>,
     shutdown_picture: Option<Picture>,
     safe_picture: Option<Picture>,
+    demo: demo::Demo,
 }
 
 /// (label, sprite) of the desktop icons (table 0x10018e2b8).
@@ -565,6 +577,15 @@ impl Win95 {
             start_picture,
             shutdown_picture: Picture::load(&data.join("win95_shutdown.raw")),
             safe_picture: Picture::load(&data.join("win95_safe.raw")),
+            demo: demo::Demo::new(now),
+        }
+    }
+
+    /// The blue screen is the 80x25 text screen; everything else is 640x480.
+    pub fn frame_size(&self) -> (usize, usize) {
+        match self.phase {
+            Phase::Bluescreen(_) => (640, 400),
+            _ => (640, 480),
         }
     }
 
@@ -583,8 +604,8 @@ impl Win95 {
                 self.phase = Phase::Desktop;
                 // 2000 ms of disk activity on the desktop, then up to 3000 ms more until the
                 // New Hardware dialog.
-                self.hardware_at =
-                    Some(now + scaled_delay(2000, self.warp) + picture_time(3000, self.warp));
+                self.demo.from = now + scaled_delay(2000, self.warp);
+                self.hardware_at = Some(self.demo.from + picture_time(3000, self.warp));
             }
             Phase::ShuttingDown { restart, until } if now >= until => {
                 if restart {
@@ -595,11 +616,17 @@ impl Win95 {
                     return Some(Outcome::Exit);
                 }
             }
-            Phase::SafeToTurnOff(until) if now >= until => return Some(Outcome::Exit),
+            Phase::SafeToTurnOff(until) | Phase::Bluescreen(until) | Phase::Leaving(until)
+                if now >= until =>
+            {
+                return Some(Outcome::Exit)
+            }
             _ => {}
         }
-        if matches!(self.phase, Phase::Starting(_) | Phase::ShuttingDown { .. })
-            && now >= self.next_click
+        if matches!(
+            self.phase,
+            Phase::Starting(_) | Phase::ShuttingDown { .. } | Phase::Leaving(_)
+        ) && now >= self.next_click
         {
             let gap = 50 + self.random(200);
             self.next_click = now + Duration::from_millis(gap);
@@ -705,6 +732,7 @@ impl Win95 {
             Action::Nothing => return,
             Action::FloppyA => 1500,
             Action::Run { .. } => 300,
+            Action::Execute(_) => 700,
             Action::Open(_) => 600,
             _ => 0,
         };
@@ -713,7 +741,22 @@ impl Win95 {
 
     fn complete(&mut self, action: Action, fs: &Filesystem) -> Option<Outcome> {
         match action {
-            Action::Open(kind) => self.open(kind, fs),
+            Action::Open(kind) => {
+                // A new window crashes one time in twelve, except under the ghost
+                // (0x10009da91).
+                let new = !self.windows.iter().any(|w| w.kind == kind);
+                if new && self.demo.script.is_none() && self.random(12) == 0 {
+                    self.bluescreen();
+                } else {
+                    self.open(kind, fs);
+                }
+            }
+            Action::Execute(name) => {
+                if name.to_uppercase().starts_with("COMMAND") {
+                    return Some(Outcome::Exit);
+                }
+                self.bluescreen();
+            }
             // w95CannotFind 0x1000972f0.
             Action::Run { name, path } => {
                 let first = format!("Cannot find the file '{path}' (or one of its");
@@ -757,6 +800,20 @@ impl Win95 {
         None
     }
 
+    fn bluescreen(&mut self) {
+        // The ghost's is left after 4 s; otherwise autorun gives up after
+        // max(AutoTypeStart, 5) s (0x100096840..0x100096898).
+        let secs = if self.demo.script.is_some() {
+            4
+        } else {
+            self.demo.autorun.map_or(3600, |s| s.max(5))
+        };
+        self.menus.clear();
+        self.dialog = None;
+        self.demo.script = None;
+        self.phase = Phase::Bluescreen(self.now + Duration::from_secs(secs));
+    }
+
     fn finish_pending(&mut self, fs: &Filesystem) -> Option<Outcome> {
         match &self.pending {
             Some((t, _)) if self.now >= *t => {
@@ -768,9 +825,10 @@ impl Win95 {
     }
 
     /// Call once per frame after `tick`.
-    pub fn update(&mut self, now: Instant, fs: &Filesystem) -> Option<Outcome> {
+    pub fn update(&mut self, now: Instant, fs: &Filesystem, font: &Font) -> Option<Outcome> {
         let out = self.tick(now);
-        self.finish_pending(fs).or(out)
+        let done = self.finish_pending(fs);
+        done.or_else(|| self.run_demo(font, fs)).or(out)
     }
 
     /// dialogRect 0x1000a22d0.
@@ -933,9 +991,9 @@ impl Win95 {
             matches!(self.phase, Phase::Desktop) && self.dialog.take().is_some()
         }
     }
-    /// Any key or click on "safe to turn off" ends the session.
+    /// Any key or click on "safe to turn off" or the blue screen ends the session.
     pub fn safe_screen_input(&self) -> bool {
-        matches!(self.phase, Phase::SafeToTurnOff(_))
+        matches!(self.phase, Phase::SafeToTurnOff(_) | Phase::Bluescreen(_))
     }
 
     fn open_start(&mut self) {
@@ -1025,8 +1083,8 @@ impl Win95 {
         let font = font.face("windows");
         self.hover = (x, y);
         match self.phase {
-            Phase::SafeToTurnOff(_) => return Some(Outcome::Exit),
-            Phase::Starting(_) | Phase::ShuttingDown { .. } => return None,
+            Phase::SafeToTurnOff(_) | Phase::Bluescreen(_) => return Some(Outcome::Exit),
+            Phase::Starting(_) | Phase::ShuttingDown { .. } | Phase::Leaving(_) => return None,
             Phase::Desktop => {}
         }
         if self.pending.is_some() {
@@ -1195,13 +1253,19 @@ impl Win95 {
     // ---- drawing ----
 
     pub fn render(&self, frame: &mut Frame, font: &Font, mouse: (i32, i32)) {
+        if matches!(self.phase, Phase::Bluescreen(_)) {
+            frame.clear(C[0]);
+            frame.screen(font, &crate::activities::bluescreen(), false, false);
+            return;
+        }
+        let mouse = self.pointer(mouse);
         let ui = font.face("windows");
         let font = &ui;
         let picture = match self.phase {
             Phase::Starting(_) => self.start_picture.as_ref(),
-            Phase::ShuttingDown { .. } => self.shutdown_picture.as_ref(),
+            Phase::ShuttingDown { .. } | Phase::Leaving(_) => self.shutdown_picture.as_ref(),
             Phase::SafeToTurnOff(_) => self.safe_picture.as_ref(),
-            Phase::Desktop => None,
+            Phase::Desktop | Phase::Bluescreen(_) => None,
         };
         if let Some(p) = picture {
             // boot 0x100097440: rows 466..479 of the start picture are an animated bar using

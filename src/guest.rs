@@ -195,24 +195,6 @@ pub const QL_END: &[QlAct] = {
     &[Wait(1500), Type("CALL 0"), Key(ENTER)]
 };
 
-// Windows 95 and GEM are still placeholder desktops here, so their pointer scripts
-// are not replayed. Only the scripted pauses are kept, which makes these sessions
-// shorter than the original's (pointer glides, clicks and animations are missing).
-/// W95Session: sum of waits in the static script at 0x10018de40.
-pub const W95_SCRIPT_MS: u64 = 12_600;
-/// ghostScript variants TFTv1_ (0x10018e158, ends in "Shut Down...") and TFTv0_
-/// (0x10018e0d0); they alternate from a random start (0x100096160..0x10009616c).
-pub const W95_ENDINGS_MS: [u64; 2] = [4_850, 2_000];
-/// GemSession.boot (0x100038720): 300, 1600 and 700 (rattle), 150, 400.
-pub const GEM_BOOT_MS: u64 = 3_150;
-/// Static script at 0x1001872c0.
-pub const GEM_SCRIPT_MS: u64 = 12_100;
-/// Optional View menu section at 0x100187778, taken on a random bit (0x1000505da).
-pub const GEM_VIEW_MS: u64 = 4_400;
-/// The stack array built by fullScript (0x10005060d) plus bombSequence's 2500 and
-/// 200 ms waits (0x100038c10).
-pub const GEM_END_MS: u64 = 3_050 + 2_700;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Op {
     Boot(Mode),
@@ -227,6 +209,9 @@ enum Op {
     /// Echo the typed line and execute it.
     Run,
     Line(String),
+    /// Stay while the desktop of this mode is up; its own ghost (win95::demo,
+    /// gem::demo) replays the original pointer script and leaves it.
+    Desktop(Mode),
 }
 
 /// State AutoMode keeps between sessions.
@@ -234,7 +219,6 @@ pub struct Director<R = SystemRandom> {
     random: R,
     unix_deck: Vec<&'static str>,
     abacus_next: Option<bool>,
-    shutdown_next: Option<bool>,
 }
 impl Default for Director<SystemRandom> {
     fn default() -> Self {
@@ -247,7 +231,6 @@ impl<R: RandomSource> Director<R> {
             random,
             unix_deck: Vec::new(),
             abacus_next: None,
-            shutdown_next: None,
         }
     }
     fn below(&mut self, n: u64) -> u64 {
@@ -370,21 +353,13 @@ impl<R: RandomSource> Director<R> {
             }
             Guest::Atari => {
                 ops.push_back(Op::Boot(Mode::Atari));
-                ops.push_back(Op::Wait(GEM_BOOT_MS));
-                ops.push_back(Op::Wait(GEM_SCRIPT_MS));
-                if self.random.random_u64() & 0x20000 == 0 {
-                    ops.push_back(Op::Wait(GEM_VIEW_MS));
-                }
-                ops.push_back(Op::Wait(GEM_END_MS));
-                ops.push_back(Op::Boot(Mode::Dos));
+                // The bombs reboot DOS.
+                ops.push_back(Op::Desktop(Mode::Atari));
             }
             Guest::Win95 => {
                 // A full DOS boot with Windows preselected in the boot menu.
                 ops.push_back(Op::Boot(Mode::Dos));
-                ops.push_back(Op::Wait(W95_SCRIPT_MS));
-                let shutdown = Self::alternate(&mut self.random, &mut self.shutdown_next);
-                ops.push_back(Op::Wait(W95_ENDINGS_MS[usize::from(!shutdown)]));
-                ops.push_back(Op::Boot(Mode::Dos));
+                ops.push_back(Op::Desktop(Mode::Windows));
             }
         }
         Session::new(Some(guest), ops)
@@ -429,9 +404,10 @@ impl Session {
             until: None,
         }
     }
-    /// Windows 95 is chosen for the session in the DOS boot menu.
+    /// Windows 95 is chosen for the session in the DOS boot menu, but not again when
+    /// DOS boots after it.
     pub fn boot_choice(&self) -> Option<u8> {
-        (self.guest == Some(Guest::Win95)).then_some(1)
+        (self.guest == Some(Guest::Win95) && !self.ops.is_empty()).then_some(1)
     }
     /// Advance the script. Call only while the machine has no queued output.
     /// Returns true when the session is over.
@@ -488,6 +464,12 @@ impl Session {
                     }
                 }
                 Op::Line(text) => machine.screen.writeln(&text),
+                Op::Desktop(mode) => {
+                    if machine.mode == mode {
+                        self.ops.push_front(Op::Desktop(mode));
+                        return false;
+                    }
+                }
             }
             if !machine.queue.is_empty() {
                 return false;
@@ -565,7 +547,20 @@ mod tests {
         let mut lines = Vec::new();
         let mut now = Instant::now();
         for _ in 0..100_000 {
-            let done = s.tick(now, m, &mut input, &mut typer);
+            let mut done = s.tick(now, m, &mut input, &mut typer);
+            if !done && matches!(m.mode, Mode::Atari | Mode::Windows | Mode::Dos) {
+                // The desktop's ghost leaves it and the frontend boots DOS; for
+                // Windows 95 the boot menu has selected it first.
+                if s.ops.front() == Some(&Op::Desktop(Mode::Windows)) && m.mode == Mode::Dos {
+                    m.boot(Mode::Windows);
+                } else if m.mode != Mode::Dos {
+                    if modes.last() != Some(&m.mode) {
+                        modes.push(m.mode);
+                    }
+                    m.boot(Mode::Dos);
+                    done = s.tick(now, m, &mut input, &mut typer);
+                }
+            }
             if modes.last() != Some(&m.mode) {
                 modes.push(m.mode);
             }

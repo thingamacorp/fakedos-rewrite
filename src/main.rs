@@ -255,6 +255,14 @@ fn run() -> Result<(), String> {
                     swallow_text = false;
                     // In AutoMode every key sets the stop flag C64 aborts on.
                     let typed_by_ghost = ghost_running;
+                    // A key takes a desktop over from its ghost and does nothing else.
+                    if !matches!(key, Keycode::F11 | Keycode::F12) && desktop.takeover() {
+                        swallow_text = true;
+                        guest_run = None;
+                        ghost_running = false;
+                        planner.reset();
+                        continue;
+                    }
                     if let Some(session) = guest_run.take() {
                         ghost_running = false;
                         ghost_post = false;
@@ -477,20 +485,25 @@ fn run() -> Result<(), String> {
                 }
                 Event::MouseMotion { x, y, .. } => {
                     mouse = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
-                    desktop.pointer_moved(mouse, &font);
+                    if desktop.pointer_moved(mouse, &font) {
+                        guest_run = None;
+                        ghost_running = false;
+                        planner.reset();
+                    }
                 }
                 Event::MouseButtonDown { x, y, clicks, .. }
                     if matches!(machine.mode, Mode::Windows | Mode::Atari) =>
                 {
                     let at = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
-                    // GUESS: a click takes a desktop over from its ghost like a key.
-                    if guest_run.take().is_some() {
+                    // A button takes a desktop over from its ghost like a key.
+                    let taken = desktop.takeover();
+                    if guest_run.take().is_some() || taken {
                         ghost_running = false;
                         ghost_post = false;
                         planner.reset();
                     }
                     last_input = now;
-                    if desktop.mouse_down(at, clicks, &font, &machine.fs) {
+                    if !taken && desktop.mouse_down(at, clicks, &font, &machine.fs) {
                         machine.boot(Mode::Dos);
                     }
                 }
@@ -512,22 +525,39 @@ fn run() -> Result<(), String> {
         match (&desktop, machine.mode) {
             (Desktop::Windows(_), Mode::Windows) | (Desktop::Atari(_), Mode::Atari) => {}
             (_, Mode::Windows) => {
-                desktop = Desktop::Windows(Box::new(Win95::new(&options.data, now, machine.warp)))
+                let mut w = Box::new(Win95::new(&options.data, now, machine.warp));
+                if guest_run.is_some() {
+                    w.start_demo();
+                }
+                desktop = Desktop::Windows(w);
             }
-            (_, Mode::Atari) => desktop = Desktop::Atari(Box::new(Gem::new(&options.data))),
+            (_, Mode::Atari) => {
+                let mut g = Box::new(Gem::new(&options.data));
+                g.boot(now, machine.warp);
+                if guest_run.is_some() {
+                    g.start_demo();
+                }
+                desktop = Desktop::Atari(g);
+            }
             _ => desktop = Desktop::None,
         }
-        if let Desktop::Windows(w) = &mut desktop {
-            match w.update(now, &machine.fs) {
-                Some(Outcome::Click) => {
-                    let audible = machine.sound && machine.playable(Effect::Win95Disk);
-                    if let (true, Some(a)) = (audible, &audio) {
-                        a.click();
-                    }
-                }
-                Some(Outcome::Exit) => machine.boot(Mode::Dos),
-                None => {}
+        let autorun = (!scripted && machine.ghost).then_some(settings.auto_type_start);
+        let outcome = match &mut desktop {
+            Desktop::Windows(w) => {
+                w.set_autorun(autorun);
+                w.update(now, &machine.fs, &font)
             }
+            Desktop::Atari(g) => g.tick(now, autorun.is_some()),
+            Desktop::None => None,
+        };
+        match outcome {
+            Some(Outcome::Click) => {
+                if let (true, Some(a)) = (machine.sound, &audio) {
+                    a.click();
+                }
+            }
+            Some(Outcome::Exit) => machine.boot(Mode::Dos),
+            None => {}
         }
         if let Some((deadline, _, choice)) = boot_menu {
             if now >= deadline {
@@ -919,7 +949,10 @@ fn run() -> Result<(), String> {
             (640, 400)
         } else {
             match machine.mode {
-                Mode::Windows => (640, 480),
+                Mode::Windows => match &desktop {
+                    Desktop::Windows(w) => w.frame_size(),
+                    _ => (640, 480),
+                },
                 Mode::C64 => (360, 248),
                 Mode::Ql => (512, 256),
                 _ => (640, 400),
@@ -1056,11 +1089,20 @@ impl Desktop {
             Desktop::None => key == Keycode::Escape,
         }
     }
-    fn pointer_moved(&mut self, (x, y): (i32, i32), font: &Font) {
+    /// True if a ghost was running; the input that asked is then used up.
+    fn takeover(&mut self) -> bool {
         match self {
-            Desktop::Windows(w) => w.pointer_moved(x, y, font),
-            Desktop::Atari(g) => g.pointer_moved(x, y),
-            Desktop::None => {}
+            Desktop::Windows(w) => w.takeover(),
+            Desktop::Atari(g) => g.takeover(),
+            Desktop::None => false,
+        }
+    }
+    /// True if the movement just took the desktop from its ghost.
+    fn pointer_moved(&mut self, (x, y): (i32, i32), font: &Font) -> bool {
+        match self {
+            Desktop::Windows(w) => w.user_moved(x, y, font),
+            Desktop::Atari(g) => g.user_moved(x, y),
+            Desktop::None => false,
         }
     }
     fn mouse_down(&mut self, (x, y): (i32, i32), clicks: u8, font: &Font, fs: &Filesystem) -> bool {

@@ -157,8 +157,12 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
 
 ## Known gaps
 
-- QL Easel and Abacus are not drawn, and the Windows 95 and Atari guest demos
-  only pause instead of replaying pointer movement.
+- QL Easel and Abacus are not drawn.
+- The GEM Control Panel's bell is silent, and the floppy recording that
+  accompanies GEM's disk rattle is not played (only the seek clicks).
+- Programs started by ghost typing are cut off after a guessed 12 seconds.
+- `TYPE`'s pager does not quit on `q`, and a key press does not abort
+  `apt install` or `journalctl`.
 - Some layouts, timings and desktop details are approximations. Guesses are
   marked in the source. Random sequences differ from the original's.
 - No command log, updater or single-sound switches. The settings window has no

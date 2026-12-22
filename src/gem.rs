@@ -5,10 +5,15 @@
 use crate::graphics::{Font, Frame};
 use std::{collections::BTreeMap, path::Path};
 
+mod demo;
+mod panel;
+use demo::{Effect, Live, Phase};
+
+pub use crate::win95::{Outcome, Rect};
+
 const BLACK: [u8; 3] = [0, 0, 0];
 const WHITE: [u8; 3] = [255, 255, 255];
 
-pub use crate::win95::Rect;
 const fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
     Rect { x, y, w, h }
 }
@@ -197,6 +202,7 @@ enum Dialog {
         buttons: Vec<(&'static str, Then)>,
     },
     DesktopInfo,
+    ControlPanel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -239,6 +245,14 @@ pub struct Gem {
     sort: Sort,
     viewing_readme: bool,
     art: Art,
+    panel: panel::Panel,
+    live: Live,
+}
+
+fn is_program(name: &str) -> bool {
+    [".PRG", ".APP", ".TOS", ".TTP"]
+        .iter()
+        .any(|x| name.ends_with(x))
 }
 
 impl Gem {
@@ -259,6 +273,8 @@ impl Gem {
             sort: Sort::Name,
             viewing_readme: false,
             art,
+            panel: panel::Panel::default(),
+            live: Live::new(),
         }
     }
 
@@ -269,10 +285,7 @@ impl Gem {
         });
     }
     fn write_protected(&mut self) {
-        self.alert(
-            &["The disk in drive A: is", "write-protected."],
-            &[("OK", Then::Nothing)],
-        );
+        self.perform(Effect::WriteProtected, None);
     }
 
     /// Entries of a window in display order: folders first, then the View menu's order.
@@ -324,6 +337,12 @@ impl Gem {
 
     fn open_desk_icon(&mut self, i: usize) {
         match i {
+            // A window that is already open, or one too many, needs no disk.
+            0 if self.windows.len() < 4 && self.windows.iter().all(|w| w.path != "A:\\") => {
+                let (_, _, x, y) = DESK_ICONS[0];
+                let from = rect(x + 20, y, 32, 32);
+                self.perform(Effect::OpenWindow("A:\\".into()), Some(from));
+            }
             0 => self.open_window("A:\\"),
             1 => self.alert(
                 &["Please insert disk B", "into drive A."],
@@ -348,17 +367,15 @@ impl Gem {
         let Some(f) = self.entries(&w.path).get(i).copied() else {
             return;
         };
+        let from = self.entry_rect(w, i);
         if f.folder {
             // A folder replaces the window's contents.
-            let w = self.windows.last_mut().expect("window exists");
-            w.path = format!("{}{}\\", w.path, f.name);
-            w.scroll = 0;
-            w.selected = None;
+            let path = format!("{}{}\\", w.path, f.name);
+            self.perform(Effect::OpenFolder(path), from);
             return;
         }
-        let ext = f.name.rsplit_once('.').map_or("", |p| p.1);
-        if ["PRG", "APP", "TOS", "TTP"].contains(&ext) {
-            // Launching a program was not recovered; nothing happens.
+        if is_program(f.name) {
+            self.perform(Effect::Launch(f.name), from);
             return;
         }
         let show = if f.name == "README.TXT" {
@@ -462,8 +479,7 @@ impl Gem {
     fn menu_action(&mut self, item: &str) {
         match item {
             "Desktop Info..." => self.dialog = Some(Dialog::DesktopInfo),
-            // The Control Panel accessory (drawControlPanel 0x1000460a0) is not reproduced.
-            "Control Panel" => {}
+            "Control Panel" => self.dialog = Some(Dialog::ControlPanel),
             "VT52 Emulator" => self.alert(
                 &["No terminal device on", "the RS232 port."],
                 &[("OK", Then::Nothing)],
@@ -477,11 +493,7 @@ impl Gem {
             }
             "Show Info..." => self.show_info(),
             "New Folder..." | "Save Desktop" => self.write_protected(),
-            "Close" => {
-                if !self.up() {
-                    self.windows.pop();
-                }
-            }
+            "Close" => self.close(),
             "Close Window" => {
                 self.windows.pop();
             }
@@ -497,6 +509,15 @@ impl Gem {
             "Sort by Type" => self.sort = Sort::Type,
             "Print Screen" => self.printer(),
             _ => {}
+        }
+    }
+    /// Leave a folder, or close the window at the root.
+    fn close(&mut self) {
+        match self.windows.last() {
+            Some(w) if w.path.len() > 3 => self.perform(Effect::Up, None),
+            _ => {
+                self.windows.pop();
+            }
         }
     }
     fn set_text(&mut self, text: bool) {
@@ -604,7 +625,7 @@ impl Gem {
                 out.reverse();
                 out
             }
-            None => Vec::new(),
+            Some(Dialog::ControlPanel) | None => Vec::new(),
         }
     }
     fn alert_rect(lines: usize) -> Rect {
@@ -616,7 +637,10 @@ impl Gem {
 
     pub fn pointer_moved(&mut self, x: i32, y: i32) {
         self.hover = (x, y);
-        if self.dialog.is_some() || self.viewing_readme {
+        if matches!(self.dialog, Some(Dialog::ControlPanel)) {
+            self.panel_drag(x);
+        }
+        if self.busy() || self.dialog.is_some() || self.viewing_readme {
             return;
         }
         match self.drag {
@@ -639,8 +663,15 @@ impl Gem {
 
     pub fn mouse_down(&mut self, x: i32, y: i32, clicks: u8) {
         self.hover = (x, y);
+        if self.busy() {
+            return;
+        }
         if self.viewing_readme {
             self.viewing_readme = false;
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::ControlPanel)) {
+            self.panel_down(x, y);
             return;
         }
         if self.dialog.is_some() {
@@ -697,9 +728,7 @@ impl Gem {
         let [closer, fuller, up, down, track, sizer] = Self::gadgets(r);
         if closer.has(x, y) {
             // GUESS: like GEM, the closer leaves a folder before closing the window.
-            if !self.up() {
-                self.windows.pop();
-            }
+            self.close();
             return;
         }
         let step = if up.has(x, y) {
@@ -746,6 +775,7 @@ impl Gem {
     }
 
     pub fn mouse_up(&mut self, x: i32, y: i32) {
+        self.panel_up();
         match self.drag.take() {
             Some(Drag::Size { grab }) => {
                 if let Some(w) = self.windows.last_mut() {
@@ -766,7 +796,9 @@ impl Gem {
     }
 
     fn press_dialog(&mut self, i: usize) {
-        if let Some(Dialog::Alert { buttons, .. }) = self.dialog.take() {
+        if let Some(Dialog::Alert { buttons, .. }) =
+            self.dialog.take_if(|d| !matches!(d, Dialog::ControlPanel))
+        {
             match buttons.get(i).map_or(Then::Nothing, |b| b.1) {
                 Then::Nothing => {}
                 Then::ShowReadme => self.viewing_readme = true,
@@ -794,9 +826,37 @@ impl Gem {
     // ---- drawing ----
 
     pub fn render(&self, f: &mut Frame, font: &Font, mouse: (i32, i32)) {
-        f.clear(WHITE);
+        let mouse = self.pointer(mouse);
         let small = font.face("gem");
-        if self.viewing_readme {
+        // Boot stage 0 is black, stage 1 white; the menu titles come at stage 3 and the
+        // icons at stage 4.
+        let stage = match self.live.phase {
+            Phase::Boot { stage, .. } => stage,
+            Phase::Desktop => 4,
+            Phase::Tos(_) => {
+                f.clear(WHITE);
+                return;
+            }
+            Phase::Bombs { count, .. } => {
+                f.clear(BLACK);
+                for i in 0..count as i32 {
+                    self.draw_bomb(f, 32 * i, 184);
+                }
+                return;
+            }
+            Phase::Blank(_) => {
+                f.clear(BLACK);
+                return;
+            }
+        };
+        f.clear(if stage == 0 { BLACK } else { WHITE });
+        if stage < 2 {
+            return;
+        }
+        if stage < 4 {
+            dither(f, rect(0, 20, 640, 380));
+            self.draw_menu_bar(f, font, stage == 3);
+        } else if self.viewing_readme {
             // GUESS: layout of the "Show" text viewer.
             for (i, line) in README.iter().enumerate() {
                 f.text(font, line, 0, i as i32 * 16, BLACK);
@@ -825,12 +885,38 @@ impl Gem {
                     dotted(f, rect(r.x, r.y, rw.max(120), rh.max(120)));
                 }
             }
-            self.draw_menu_bar(f, font);
+            if let Some(r) = self.grow_box() {
+                dotted(f, r);
+            }
+            self.draw_menu_bar(f, font, true);
             self.draw_dialog(f, font);
         }
-        self.draw_art(f, "arrow", mouse.0, mouse.1, false);
-        if !self.art.art.contains_key("arrow") {
+        let (name, offset) = if self.busy() {
+            ("bee", 8)
+        } else if matches!(self.drag, Some(Drag::Move { .. })) {
+            ("hand", 8)
+        } else {
+            ("arrow", 0)
+        };
+        self.draw_art(f, name, mouse.0 - offset, mouse.1 - offset, false);
+        if !self.art.art.contains_key(name) {
             f.rect(mouse.0, mouse.1, 2, 10, BLACK);
+        }
+    }
+
+    /// The bomb art at twice its size; its '.' pixels are white on the black screen.
+    fn draw_bomb(&self, f: &mut Frame, x: i32, y: i32) {
+        let Some(rows) = self.art.art.get("bomb") else {
+            f.rect(x + 8, y + 8, 16, 16, WHITE);
+            return;
+        };
+        for (dy, row) in rows.iter().enumerate() {
+            for (dx, pixel) in row.bytes().enumerate() {
+                if pixel != b' ' {
+                    let c = if pixel == b'#' { BLACK } else { WHITE };
+                    f.rect(x + 2 * dx as i32, y + 2 * dy as i32, 2, 2, c);
+                }
+            }
         }
     }
 
@@ -926,10 +1012,7 @@ impl Gem {
             } else {
                 let art = if e.folder {
                     "folder"
-                } else if [".PRG", ".APP", ".TOS", ".TTP"]
-                    .iter()
-                    .any(|x| e.name.ends_with(x))
-                {
+                } else if is_program(e.name) {
                     "program"
                 } else {
                     "document"
@@ -967,9 +1050,12 @@ impl Gem {
         }
     }
 
-    fn draw_menu_bar(&self, f: &mut Frame, font: &Font) {
+    fn draw_menu_bar(&self, f: &mut Frame, font: &Font, titled: bool) {
         f.rect(0, 0, 640, 19, WHITE);
         f.rect(0, 19, 640, 1, BLACK);
+        if !titled {
+            return;
+        }
         let titles = Self::title_rects();
         for (i, ((title, _), r)) in MENUS.iter().zip(titles).enumerate() {
             f.text(font, title, r.x + 8, 2, BLACK);
@@ -1027,6 +1113,10 @@ impl Gem {
             }
         };
         let labels: Vec<&str> = match dialog {
+            Dialog::ControlPanel => {
+                self.draw_panel(f, font);
+                return;
+            }
             Dialog::DesktopInfo => {
                 box_of(f, rect(149, 89, 342, 238));
                 self.draw_art(f, "fuji", 304, 108, false);

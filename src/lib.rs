@@ -5,6 +5,7 @@ pub mod clock;
 pub mod faketris;
 pub mod gem;
 pub mod ghost;
+pub mod ghost_pointer;
 pub mod graphics;
 pub mod guest;
 pub mod invaders;
