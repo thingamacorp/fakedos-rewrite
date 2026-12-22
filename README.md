@@ -172,6 +172,8 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
   CRT filter on the simulated screen was found.
 - On Windows, the screensaver, tray, idle detection and install scripts have not
   been tried.
+- On some virtual X servers (seen with Xvnc) SDL reports every mouse click twice.
+  Setting `SDL_VIDEO_X11_XINPUT2=0` avoids it.
 
 ## Original content
 

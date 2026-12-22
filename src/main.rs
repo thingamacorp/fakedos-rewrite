@@ -150,7 +150,7 @@ fn run() -> Result<(), String> {
     )?);
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
-    let mut builder = video.window("FakeDOS — Rust / SDL3", 960, 600);
+    let mut builder = video.window("FakeDOS", 960, 600);
     builder.position_centered().resizable();
     let mut window = builder.build().map_err(|e| e.to_string())?;
     let mut fullscreen = options.fullscreen || saver_mode;
