@@ -117,6 +117,27 @@ impl Font {
             })
             .sum()
     }
+    /// An 8x8 glyph of the game font `face` (invFont 0x10006aba0, '#' = lit);
+    /// characters it lacks are blank. Data recovered before that table was
+    /// exported falls back to every other row of the text font (not original).
+    pub fn glyph8x8(&self, face: &str, ch: char) -> [u8; 8] {
+        let mut out = [0; 8];
+        if let Some(table) = self.faces.get(face) {
+            if let Some(rows) = table.get(&ch.to_string()).or_else(|| table.get(" ")) {
+                for (bits, row) in out.iter_mut().zip(rows) {
+                    for (x, dot) in row.bytes().take(8).enumerate() {
+                        *bits |= u8::from(dot == b'#') << (7 - x);
+                    }
+                }
+            }
+        } else {
+            let code = self.code(ch);
+            for (y, bits) in out.iter_mut().enumerate() {
+                *bits = self.bits[code * 16 + y * 2 + 1];
+            }
+        }
+        out
+    }
     fn code(&self, ch: char) -> usize {
         *self.lookup.get(&ch).unwrap_or(&63)
     }

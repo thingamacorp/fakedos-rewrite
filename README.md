@@ -132,7 +132,6 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
   idle scripts are incomplete.
 - Some window positions, game behaviour and layouts are approximations. Guesses
   are marked in the source.
-- Invaders has no enemy bombs, shields or lives yet.
 - No settings window, tray icon, global idle detection, installer, command log
   or single-sound switches.
 - The original draws a decorative CRT monitor in its welcome and About windows;

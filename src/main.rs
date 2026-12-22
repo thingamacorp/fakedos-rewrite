@@ -219,6 +219,9 @@ fn run() -> Result<(), String> {
     let mut boot_menu: Option<(Instant, Duration, u8)> = None;
     let mut boot_key_wait = false;
     let mut boot_key_seen = false;
+    // The original flushes the keyboard when a program ends; drop the text
+    // event belonging to the key that quit.
+    let mut swallow_text = false;
     'app: loop {
         let frame_start = Instant::now();
         let now = Instant::now();
@@ -234,6 +237,7 @@ fn run() -> Result<(), String> {
                     ..
                 } => {
                     last_input = now;
+                    swallow_text = false;
                     if ghost_running {
                         // Any key sets shouldStop (0x10a) in AutoMode: abort and clear the line.
                         ghost_running = false;
@@ -319,6 +323,7 @@ fn run() -> Result<(), String> {
                             if !saver {
                                 machine.screen.clear();
                             }
+                            swallow_text = true;
                         }
                         continue;
                     }
@@ -403,7 +408,8 @@ fn run() -> Result<(), String> {
                     if let Some(prompt) = exit_prompt.as_mut() {
                         prompt.type_text(&mut machine.screen, &text);
                         last_input = now;
-                    } else if machine.queue.is_empty()
+                    } else if !swallow_text
+                        && machine.queue.is_empty()
                         && machine.activity == Activity::Shell
                         && !matches!(machine.mode, Mode::Windows | Mode::Atari)
                         && input.chars().count() < 240
@@ -554,6 +560,7 @@ fn run() -> Result<(), String> {
         }
         if old_activity != machine.activity {
             activity = Activities::new();
+            activity.reseed(start.elapsed().as_nanos() as u64);
             if machine.activity == Activity::Saver {
                 activity.start_saver(&machine.screen);
             }
@@ -561,6 +568,15 @@ fn run() -> Result<(), String> {
         }
         if machine.activity != Activity::Shell {
             activity.tick(machine.activity);
+            for (hz, ms) in activity.take_sounds() {
+                if let Some(a) = audio.as_ref().filter(|_| machine.sound) {
+                    a.tone(hz, ms);
+                }
+            }
+            if activity.done {
+                machine.activity = Activity::Shell;
+                machine.screen.clear();
+            }
         }
         let ready = machine.queue.is_empty()
             && machine.activity == Activity::Shell
@@ -608,6 +624,7 @@ fn run() -> Result<(), String> {
                         "down" => Key::Down,
                         "enter" => Key::Enter,
                         "space" => Key::Space,
+                        name @ ("p" | "q" | "y" | "n") => Key::Char(name.as_bytes()[0] as char),
                         _ => Key::Escape,
                     };
                     if machine.activity != Activity::Shell {
@@ -883,6 +900,10 @@ fn key_to_activity(key: Keycode) -> Key {
         Keycode::Return => Key::Enter,
         Keycode::Space => Key::Space,
         Keycode::Escape => Key::Escape,
+        Keycode::P => Key::Char('p'),
+        Keycode::Q => Key::Char('q'),
+        Keycode::Y => Key::Char('y'),
+        Keycode::N => Key::Char('n'),
         _ => Key::Other,
     }
 }

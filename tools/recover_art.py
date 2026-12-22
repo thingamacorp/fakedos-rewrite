@@ -49,6 +49,25 @@ class Art(Trace):
         return tables
 
 
+def invaders_font():
+    """invFont 0x10006aba0: [Character: [UInt8]] tuple literal, one byte per 8-pixel row."""
+    t=Art();t.recover(0x10006aba0)
+    table={}
+    for ptr,size in t.arrays:
+        for p in range(ptr+32,ptr+size-23,24):
+            try:
+                a,b=t.words(p)
+                # Non-ASCII small strings (the umlauts) carry discriminator 0xA.
+                key=(struct.pack("<QQ",a,b)[:(b>>56)&15].decode() if b>>60==0xa else t.decode(a,b))
+                rows=struct.unpack("<Q",t.uc.mem_read(p+16,8))[0]
+                count=struct.unpack("<Q",t.uc.mem_read(rows+16,8))[0]
+                if len(key)!=1 or not 1<=count<=8:break
+                table[key]=["".join("#" if byte&(0x80>>x) else "." for x in range(8))for byte in t.uc.mem_read(rows+32,count)]
+            except Exception:break
+    if len(table)<30 or "A" not in table:raise ValueError(f"Unexpected invFont table ({len(table)} glyphs)")
+    return table
+
+
 def main():
     result={}
     for name,address in [("c64",0x100013050),("gem",0x10004bc40),("windows",0x100138180)]:
@@ -59,6 +78,7 @@ def main():
     raw=bytes.fromhex(ql["strings"][0]["text"])
     if len(raw)!=960:raise ValueError("Unexpected QL ROM font length")
     result["ql"]={chr(code):["".join("#" if row&(1<<(7-x))else"." for x in range(6))for row in raw[(code-32)*10:(code-31)*10]]for code in range(32,128)}
+    result["invaders"]=invaders_font()
     (ROOT/"research/local/recovered/fonts.json").write_text(json.dumps(result,indent=2))
     sprites=Art().recover(0x100139220,sprites=True)
     p=Art();p.uc.emu_start(0x10013dc30,0x10013dcaf,count=10000)

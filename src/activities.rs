@@ -1,6 +1,8 @@
 //! Interactive reconstructions. Geometry/gameplay not yet instruction-equivalent.
 use crate::{
+    faketris::Faketris,
     graphics::{Font, Frame},
+    invaders::Invaders,
     machine::{Activity, Mode},
     screen::{Screen, PALETTE},
 };
@@ -15,103 +17,20 @@ pub enum Key {
     Enter,
     Space,
     Escape,
+    /// A letter key, lower case.
+    Char(char),
     Other,
 }
 pub struct Activities {
     pub ticks: u64,
-    pub score: u32,
-    lines: u32,
     pub trail: VecDeque<(i32, i32)>,
     direction: (i32, i32),
     saver_screen: Option<Screen>,
-    blocks: Vec<u8>,
-    piece: usize,
-    rotation: usize,
-    px: i32,
-    py: i32,
-    ship: i32,
-    shots: Vec<(i32, i32)>,
-    aliens: Vec<(i32, i32, u8)>,
-    inv_left: bool,
-    inv_right: bool,
-    inv_direction: i32,
-    inv_step_timer: u32,
-    inv_step_interval: u32,
-    inv_wave: u32,
-    pub over: bool,
+    invaders: Invaders,
+    tetris: Faketris,
+    /// Set when the running activity ends by itself.
+    pub done: bool,
     seed: u64,
-}
-const SHAPES: [[(i32, i32); 4]; 7] = [
-    [(0, 1), (1, 1), (2, 1), (3, 1)],
-    [(1, 0), (2, 0), (1, 1), (2, 1)],
-    [(1, 0), (0, 1), (1, 1), (2, 1)],
-    [(1, 0), (2, 0), (0, 1), (1, 1)],
-    [(0, 0), (1, 0), (1, 1), (2, 1)],
-    [(0, 0), (0, 1), (1, 1), (2, 1)],
-    [(2, 0), (0, 1), (1, 1), (2, 1)],
-];
-// 0xff is transparent; the other bytes are VGA palette indices. Static arrays at
-// 0x10018a538, 0x10018a428, 0x10018a318 and 0x10018a148 respectively.
-const INVADER_A: [&str; 8] = [
-    "....bbbb....",
-    "..bbbbbbbb..",
-    ".bb0bbbb0bb.",
-    ".bbbbbbbbbb.",
-    "...b.bb.b...",
-    "..b..bb..b..",
-    ".b..b..b..b.",
-    "............",
-];
-const INVADER_B: [&str; 8] = [
-    "...a....a...",
-    "....a..a....",
-    "...aaaaaa...",
-    "..aa0aa0aa..",
-    ".aaaaaaaaaa.",
-    ".a.aaaaaa.a.",
-    ".a.a....a.a.",
-    "....aaaa....",
-];
-const INVADER_C: [&str; 8] = [
-    "....eeee....",
-    "...eeeeee...",
-    "..ee0ee0ee..",
-    "..eeeeeeee..",
-    "...e....e...",
-    "..e.e..e.e..",
-    ".e........e.",
-    "............",
-];
-const INVADER_PLAYER: [&str; 8] = [
-    "......aa......",
-    "......aa......",
-    "...aaaaaaaa...",
-    "..aaaaaaaaaa..",
-    ".aaaaaaaaaaaa.",
-    ".aaaaaaaaaaaa.",
-    ".aaaaaaaaaaaa.",
-    ".aaaaaaaaaaaa.",
-];
-
-fn invader_sprite(frame: &mut Frame, x: i32, y: i32, sprite: &[&str; 8]) {
-    for (dy, row) in sprite.iter().enumerate() {
-        for (dx, byte) in row.bytes().enumerate() {
-            let color = match byte {
-                b'0'..=b'9' => Some(byte - b'0'),
-                b'a'..=b'f' => Some(byte - b'a' + 10),
-                _ => None,
-            };
-            if let Some(color) = color {
-                frame.rect(
-                    (x + dx as i32) * 2,
-                    (y + dy as i32) * 2,
-                    2,
-                    2,
-                    PALETTE[color as usize],
-                );
-            }
-        }
-    }
 }
 impl Default for Activities {
     fn default() -> Self {
@@ -122,31 +41,26 @@ impl Activities {
     pub fn new() -> Self {
         Self {
             ticks: 0,
-            score: 0,
-            lines: 0,
             // cmdRunsaver 0x1000c610a initializes five (1,1) positions, 1-based.
             trail: VecDeque::from([(1, 1); 5]),
             direction: (1, 1),
             saver_screen: None,
-            blocks: vec![0; 200],
-            piece: 2,
-            rotation: 0,
-            px: 3,
-            py: 0,
-            ship: 153,
-            shots: Vec::new(),
-            aliens: (0..5)
-                .flat_map(|y| (0..11).map(move |x| (24 + x * 16, 32 + y * 14, y as u8)))
-                .collect(),
-            inv_left: false,
-            inv_right: false,
-            inv_direction: 1,
-            inv_step_timer: 0,
-            inv_step_interval: 30,
-            inv_wave: 0,
-            over: false,
+            invaders: Invaders::new(19912026),
+            tetris: Faketris::new(19912026),
+            done: false,
             seed: 19912026,
         }
+    }
+    /// Start the games from a different random sequence.
+    pub fn reseed(&mut self, seed: u64) {
+        self.invaders = Invaders::new(seed);
+        self.tetris = Faketris::new(seed);
+    }
+    /// Tones requested by the games since the last call.
+    pub fn take_sounds(&mut self) -> Vec<(f32, u64)> {
+        let mut sounds = std::mem::take(&mut self.invaders.sounds);
+        sounds.append(&mut self.tetris.sounds);
+        sounds
     }
     fn random(&mut self) -> u64 {
         self.seed ^= self.seed << 13;
@@ -166,110 +80,20 @@ impl Activities {
             }
         }
     }
-    fn shape(&self, rotation: usize) -> Vec<(i32, i32)> {
-        SHAPES[self.piece]
-            .iter()
-            .map(|&(mut x, mut y)| {
-                if self.piece != 1 {
-                    for _ in 0..rotation % 4 {
-                        (x, y) = (2 - y, x);
-                    }
-                }
-                (x, y)
-            })
-            .collect()
-    }
-    fn fits(&self, x: i32, y: i32, rotation: usize) -> bool {
-        self.shape(rotation).iter().all(|&(dx, dy)| {
-            let (x, y) = (x + dx, y + dy);
-            (0..10).contains(&x)
-                && (0..20).contains(&y)
-                && self.blocks[y as usize * 10 + x as usize] == 0
-        })
-    }
-    fn drop(&mut self) {
-        if self.fits(self.px, self.py + 1, self.rotation) {
-            self.py += 1;
-        } else {
-            for (dx, dy) in self.shape(self.rotation) {
-                let (x, y) = (self.px + dx, self.py + dy);
-                if (0..10).contains(&x) && (0..20).contains(&y) {
-                    self.blocks[y as usize * 10 + x as usize] = self.piece as u8 + 1;
-                }
-            }
-            let mut rows: Vec<Vec<u8>> = self
-                .blocks
-                .chunks(10)
-                .filter(|r| r.contains(&0))
-                .map(|r| r.to_vec())
-                .collect();
-            let removed = 20 - rows.len();
-            // faketrisLineScore 0x100073210; cmdFaketris updates level after scoring.
-            let level = self.lines / 10 + 1;
-            self.score += match removed {
-                1 => 100,
-                2 => 300,
-                3 => 500,
-                4 => 800,
-                _ => 0,
-            } * level;
-            self.lines += removed as u32;
-            for _ in 0..removed {
-                rows.insert(0, vec![0; 10]);
-            }
-            self.blocks = rows.concat();
-            self.piece = (self.random() % 7) as usize;
-            self.rotation = 0;
-            self.px = 3;
-            self.py = 0;
-            if !self.fits(self.px, self.py, 0) {
-                self.over = true;
-            }
-        }
-    }
     pub fn key(&mut self, activity: Activity, key: Key) -> bool {
+        match activity {
+            Activity::Tetris => return self.tetris.key(key),
+            Activity::Invaders => return self.invaders.key(key),
+            _ => {}
+        }
         if matches!(key, Key::Escape) {
             return true;
-        }
-        if self.over {
-            return matches!(key, Key::Enter | Key::Space);
         }
         match activity {
             Activity::Saver => {
                 // cmdRunsaver exits on any queued key, not just escape.
                 return true;
             }
-            Activity::Tetris => match key {
-                Key::Left => {
-                    if self.fits(self.px - 1, self.py, self.rotation) {
-                        self.px -= 1;
-                    }
-                }
-                Key::Right => {
-                    if self.fits(self.px + 1, self.py, self.rotation) {
-                        self.px += 1;
-                    }
-                }
-                Key::Up => {
-                    if self.fits(self.px, self.py, self.rotation + 1) {
-                        self.rotation = (self.rotation + 1) % 4;
-                    }
-                }
-                Key::Down => self.drop(),
-                Key::Space => {
-                    while self.fits(self.px, self.py + 1, self.rotation) {
-                        self.py += 1;
-                    }
-                    self.drop();
-                }
-                _ => {}
-            },
-            Activity::Invaders => match key {
-                Key::Left => self.inv_left = true,
-                Key::Right => self.inv_right = true,
-                Key::Space if self.shots.is_empty() => self.shots.push((self.ship + 7, 176)),
-                _ => {}
-            },
             Activity::Landmark if self.ticks < 120 => self.ticks = 120,
             Activity::Landmark
             | Activity::Crash
@@ -281,21 +105,13 @@ impl Activities {
         false
     }
     pub fn key_up(&mut self, key: Key) {
-        match key {
-            Key::Left => self.inv_left = false,
-            Key::Right => self.inv_right = false,
-            _ => {}
-        }
+        self.invaders.key_up(key);
     }
     pub fn clear_held_keys(&mut self) {
-        self.inv_left = false;
-        self.inv_right = false;
+        self.invaders.clear_held_keys();
     }
     pub fn tick(&mut self, activity: Activity) {
         self.ticks += 1;
-        if self.over {
-            return;
-        }
         match activity {
             // cmdRunsaver sleeps 0.05 seconds per step; frontend ticks at 60 Hz.
             Activity::Saver if self.ticks % 3 == 0 => {
@@ -326,175 +142,12 @@ impl Activities {
                 self.trail.pop_back();
                 self.saver_cell((x, y), 'O', 15);
             }
-            Activity::Tetris if self.ticks % 25 == 0 => self.drop(),
-            Activity::Invaders => {
-                // invUpdate 0x10006760a: opposing held keys cancel.
-                self.ship =
-                    (self.ship + 3 * (self.inv_right as i32 - self.inv_left as i32)).clamp(8, 298);
-                for s in &mut self.shots {
-                    s.1 -= 5;
-                }
-                // invUpdate 0x10006775c removes player bullets at y <= 15.
-                self.shots.retain(|s| s.1 > 15);
-                for s in &mut self.shots {
-                    if let Some(i) = self.aliens.iter().position(|a| {
-                        (a.0..a.0 + 12).contains(&s.0) && (a.1..a.1 + 8).contains(&s.1)
-                    }) {
-                        let (_, _, row) = self.aliens.remove(i);
-                        s.1 = -100;
-                        // invInitWave's row score table at 0x10018a688.
-                        self.score += [30, 20, 20, 10, 10][row as usize];
-                        // invResolveCollisions 0x10006a22b: each kill speeds
-                        // the current formation, down to a four-tick interval.
-                        self.inv_step_interval = self.inv_step_interval.saturating_sub(1).max(4);
-                    }
-                }
-                self.shots.retain(|s| s.1 > 15);
-                self.inv_step_timer += 1;
-                if self.inv_step_timer >= self.inv_step_interval {
-                    self.inv_step_timer = 0;
-                    // invStepSwarm 0x10006bcf0 uses live formation edges;
-                    // on reversal it descends instead of moving horizontally.
-                    let min_x = self.aliens.iter().map(|a| a.0).min().unwrap_or(0);
-                    let max_x = self.aliens.iter().map(|a| a.0 + 12).max().unwrap_or(0);
-                    let bounce = !self.aliens.is_empty()
-                        && ((self.inv_direction > 0 && max_x + 4 > 311)
-                            || (self.inv_direction < 0 && min_x - 4 <= 8));
-                    for a in &mut self.aliens {
-                        if bounce {
-                            a.1 += 6;
-                        } else {
-                            a.0 += self.inv_direction * 4;
-                        }
-                    }
-                    if bounce {
-                        self.inv_direction = -self.inv_direction;
-                    }
-                    if self.aliens.iter().any(|a| a.1 + 8 >= 180) {
-                        self.over = true;
-                    }
-                }
-                // invUpdate 0x10006785e advances to a fresh wave; invInitWave
-                // 0x10006bb10 resets the formation and clears player bullets.
-                if self.aliens.is_empty() {
-                    self.aliens = (0..5)
-                        .flat_map(|y| (0..11).map(move |x| (24 + x * 16, 32 + y * 14, y as u8)))
-                        .collect();
-                    self.shots.clear();
-                    self.inv_wave += 1;
-                    self.inv_direction = 1;
-                    self.inv_step_timer = 0;
-                    self.inv_step_interval = 30u32.saturating_sub(4 * self.inv_wave).max(6);
-                }
-            }
+            Activity::Tetris => self.tetris.tick(),
+            Activity::Invaders => self.done = self.invaders.tick(),
             _ => {}
         }
     }
-    /// faketrisDrawChrome 0x10006f8e0 / DrawPlayfield 0x100070ce0 / DrawStats 0x100070370 /
-    /// DrawNext 0x100070640. Frame corners 0xc9/0xbb/0xc8/0xbc: col 30..51, rows 2..23; board cells
-    /// are two 0xdb columns from col 31, rows 3..22; side panel at col 55 (SCORE r3, LEVEL r6,
-    /// LINES r9, NEXT r12 with a 12x6 box r13..18); help text rows 20..24 in fg 8.
-    /// Piece colour mapping is a GUESS. DrawStats writes each value left-aligned in ten columns.
-    fn tetris_screen(&self) -> Screen {
-        let mut s = filled(7, 0);
-        put(&mut s, 34, 1, "F A K E   T E T R I S", 14, 0);
-        put(
-            &mut s,
-            30,
-            2,
-            &format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(20)),
-            7,
-            0,
-        );
-        for r in 3..23 {
-            put(&mut s, 30, r, "\u{2551}", 7, 0);
-            put(&mut s, 51, r, "\u{2551}", 7, 0);
-        }
-        put(
-            &mut s,
-            30,
-            23,
-            &format!("\u{255a}{}\u{255d}", "\u{2550}".repeat(20)),
-            7,
-            0,
-        );
-        const COLORS: [u8; 8] = [0, 3, 1, 2, 6, 4, 5, 9];
-        for y in 0..20 {
-            for x in 0..10 {
-                let c = self.blocks[y * 10 + x] as usize;
-                if c > 0 {
-                    put(
-                        &mut s,
-                        31 + x * 2,
-                        3 + y,
-                        "\u{2588}\u{2588}",
-                        COLORS[c.min(7)],
-                        0,
-                    );
-                }
-            }
-        }
-        for (dx, dy) in self.shape(self.rotation) {
-            let (x, y) = (self.px + dx, self.py + dy);
-            if (0..10).contains(&x) && (0..20).contains(&y) {
-                put(
-                    &mut s,
-                    31 + x as usize * 2,
-                    3 + y as usize,
-                    "\u{2588}\u{2588}",
-                    COLORS[(self.piece + 1).min(7)],
-                    0,
-                );
-            }
-        }
-        put(&mut s, 55, 3, "SCORE", 7, 0);
-        put(&mut s, 55, 4, &format!("{:<10}", self.score), 15, 0);
-        put(&mut s, 55, 6, "LEVEL", 7, 0);
-        put(
-            &mut s,
-            55,
-            7,
-            &format!("{:<10}", self.lines / 10 + 1),
-            15,
-            0,
-        );
-        put(&mut s, 55, 9, "LINES", 7, 0);
-        put(&mut s, 55, 10, &format!("{:<10}", self.lines), 15, 0);
-        put(&mut s, 55, 12, "NEXT", 7, 0);
-        put(
-            &mut s,
-            55,
-            13,
-            &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(10)),
-            7,
-            0,
-        );
-        for r in 14..18 {
-            put(&mut s, 55, r, "\u{2502}", 7, 0);
-            put(&mut s, 66, r, "\u{2502}", 7, 0);
-        }
-        put(
-            &mut s,
-            55,
-            18,
-            &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(10)),
-            7,
-            0,
-        );
-        for (r, t) in [
-            (20, "LEFT/RIGHT Move"),
-            (21, "DOWN       Soft drop"),
-            (22, "UP         Rotate"),
-            (23, "SPACE      Hard drop"),
-            (24, "P pause  Q quit"),
-        ] {
-            put(&mut s, 55, r, t, 8, 0);
-        }
-        s
-    }
     pub fn render(&self, activity: Activity, frame: &mut Frame, font: &Font) {
-        let white = PALETTE[15];
-        let yellow = PALETTE[14];
         frame.clear(PALETTE[1]);
         match activity {
             Activity::Landmark => {
@@ -514,40 +167,11 @@ impl Activities {
                     frame.screen(font, s, false, false);
                 }
             }
-            Activity::Tetris => frame.screen(font, &self.tetris_screen(), false, false),
-            Activity::Invaders => {
-                frame.clear([0, 0, 0]);
-                // HUD is still a GUESS; sprites and 320x200 geometry are from the binary.
-                frame.text(
-                    font,
-                    &format!("FAKE INVADERS     SCORE {:06}", self.score),
-                    112,
-                    8,
-                    white,
-                );
-                for &(x, y, row) in &self.aliens {
-                    let sprite = if row == 0 {
-                        &INVADER_A
-                    } else if row < 3 {
-                        &INVADER_B
-                    } else {
-                        &INVADER_C
-                    };
-                    invader_sprite(frame, x, y, sprite);
-                }
-                invader_sprite(frame, self.ship, 180, &INVADER_PLAYER);
-                frame.rect(0, 380, 640, 2, PALETTE[10]);
-                for &(x, y) in &self.shots {
-                    frame.rect(x * 2, y * 2, 2, 8, yellow); // bullet height/colour GUESSES
-                }
-            }
+            Activity::Tetris => frame.screen(font, &self.tetris.screen(), false, false),
+            Activity::Invaders => self.invaders.render(frame, font),
             Activity::Turbo => frame.screen(font, &turbo_ide(), false, false),
             Activity::Setup => frame.screen(font, &bios_summary(), false, false),
             Activity::Shell => {}
-        }
-        if self.over {
-            frame.rect(160, 180, 320, 64, PALETTE[4]);
-            frame.text(font, "GAME OVER - Press Enter", 224, 204, white);
         }
     }
 }
@@ -1395,51 +1019,6 @@ mod tests {
     }
     use super::*;
     #[test]
-    fn invaders_wave_and_single_shot_match_binary() {
-        let mut game = Activities::new();
-        assert_eq!(game.aliens.len(), 55);
-        assert_eq!(game.aliens[0], (24, 32, 0));
-        assert_eq!(game.aliens[54], (184, 88, 4));
-        assert_eq!(game.ship, 153);
-        game.key(Activity::Invaders, Key::Space);
-        game.key(Activity::Invaders, Key::Space);
-        assert_eq!(game.shots, [(160, 176)]);
-        game.shots[0] = (24, 37);
-        game.tick(Activity::Invaders);
-        assert_eq!(game.score, 30);
-        assert_eq!(game.aliens.len(), 54);
-    }
-    #[test]
-    fn faketris_line_score_uses_level_before_clear() {
-        let mut game = Activities::new();
-        game.lines = 9;
-        game.piece = 1;
-        game.px = 3;
-        game.py = 18;
-        for y in 18..20 {
-            for x in 0..10 {
-                if x != 4 && x != 5 {
-                    game.blocks[y * 10 + x] = 1;
-                }
-            }
-        }
-        game.drop();
-        assert_eq!(game.score, 300);
-        assert_eq!(game.lines, 11);
-        assert!(game.blocks.iter().all(|&cell| cell == 0));
-    }
-    #[test]
-    fn faketris_stats_show_left_aligned_values() {
-        let mut game = Activities::new();
-        game.score = 123;
-        game.lines = 21;
-        let s = game.tetris_screen();
-        let value = |r| row(&s, r).chars().skip(54).take(10).collect::<String>();
-        assert_eq!(value(4), "123       ");
-        assert_eq!(value(7), "3         ");
-        assert_eq!(value(10), "21        ");
-    }
-    #[test]
     fn saver_moves_on_original_interval_and_any_key_exits() {
         let mut game = Activities::new();
         let mut screen = Screen::new(80, 25);
@@ -1455,53 +1034,6 @@ mod tests {
         assert_eq!(s.cells[0].ch, 'o');
         assert_eq!(screen.cells[0].ch, ' ');
         assert!(game.key(Activity::Saver, Key::Other));
-    }
-    #[test]
-    fn invaders_player_shot_expires_at_original_boundary() {
-        let mut game = Activities::new();
-        game.shots.push((0, 21));
-        game.tick(Activity::Invaders);
-        assert_eq!(game.shots, [(0, 16)]);
-        game.tick(Activity::Invaders);
-        assert!(game.shots.is_empty());
-    }
-    #[test]
-    fn invaders_cleared_wave_starts_new_formation() {
-        let mut game = Activities::new();
-        game.aliens.clear();
-        game.shots.push((0, 100));
-        game.score = 100;
-        game.tick(Activity::Invaders);
-        assert!(!game.over);
-        assert_eq!(game.aliens.len(), 55);
-        assert_eq!(game.aliens[0], (24, 32, 0));
-        assert_eq!(game.aliens[54], (184, 88, 4));
-        assert!(game.shots.is_empty());
-        assert_eq!(game.score, 100);
-        assert_eq!(game.inv_step_interval, 26);
-    }
-    #[test]
-    fn invaders_held_movement_and_formation_boundaries() {
-        let mut game = Activities::new();
-        game.key(Activity::Invaders, Key::Left);
-        game.tick(Activity::Invaders);
-        assert_eq!(game.ship, 150);
-        game.key(Activity::Invaders, Key::Right);
-        game.tick(Activity::Invaders);
-        assert_eq!(game.ship, 150);
-        game.key_up(Key::Left);
-        game.tick(Activity::Invaders);
-        assert_eq!(game.ship, 153);
-        game.clear_held_keys();
-        game.ship = 8;
-        game.key(Activity::Invaders, Key::Left);
-        game.tick(Activity::Invaders);
-        assert_eq!(game.ship, 8);
-        game.aliens = vec![(296, 32, 0)];
-        game.inv_step_timer = 29;
-        game.tick(Activity::Invaders);
-        assert_eq!(game.aliens[0], (296, 38, 0));
-        assert_eq!(game.inv_direction, -1);
     }
     fn row(s: &Screen, r: usize) -> String {
         s.cells[(r - 1) * s.cols..r * s.cols]
