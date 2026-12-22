@@ -157,9 +157,7 @@ fn run() -> Result<(), String> {
     if fullscreen {
         window.set_fullscreen(true).map_err(|e| e.to_string())?;
     }
-    if saver_mode {
-        sdl.mouse().show_cursor(false);
-    }
+    let mut pointer_hidden = false;
     let mut canvas = window.into_canvas();
     let textures = canvas.texture_creator();
     let mut texture = textures
@@ -241,6 +239,14 @@ fn run() -> Result<(), String> {
     let mut boot_key_seen = false;
     let mut page_wait = false;
     'app: loop {
+        // The original hides the system pointer while it has the screen
+        // (NSCursor hide, 0x10000919a). In a window, only the desktops, which
+        // draw their own pointer, hide it.
+        let hide = saver_mode || fullscreen || matches!(machine.mode, Mode::Windows | Mode::Atari);
+        if hide != pointer_hidden {
+            sdl.mouse().show_cursor(!hide);
+            pointer_hidden = hide;
+        }
         let frame_start = Instant::now();
         let now = Instant::now();
         for event in events.poll_iter() {
