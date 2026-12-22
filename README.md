@@ -158,20 +158,20 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
 
 ## Known gaps
 
-- The Windows 95 and Atari guest demos only pause instead of replaying pointer
-  movement.
-- Programs started by ghost typing are cut off after a guessed 12 seconds.
-- `TYPE`'s pager does not quit on `q`, and a key press does not abort
-  `apt install` or `journalctl`.
-- Some layouts, timings and desktop details are approximations. Guesses are
-  marked in the source. Random sequences differ from the original's.
-- No command log, updater or single-sound switches. The settings window has no
-  search field, history buttons or autorun forecast, and uses the VGA font
-  instead of the system's.
-- The welcome panel cannot sit under the tray icon, and only a click on it (or
-  8 seconds) dismisses it. Transparency and placement depend on the desktop.
+- Some layouts, timings, game behaviour and desktop details are approximations.
+  Guesses are marked in the source. Random sequences differ from the original's.
+- The GEM Control Panel's bell is silent, and the floppy recording that
+  accompanies GEM's disk rattle is not played.
+- The Atari and QL sound switches are kept in the settings file, but not all of
+  those sounds are played.
+- No command log viewer or updater. The settings window has no search field,
+  history buttons or autorun forecast, and uses the VGA font.
+- The welcome panel cannot sit under the tray icon. Transparency and placement
+  depend on the desktop.
 - The CRT monitor's shadows, glows and power animation are approximations. No
   CRT filter on the simulated screen was found.
+- On Windows, the screensaver, tray, idle detection and install scripts have not
+  been tried.
 
 ## Original content
 
