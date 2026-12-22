@@ -10,6 +10,13 @@ use std::{
 
 #[path = "apt_rows.rs"]
 mod apt_rows;
+#[path = "boot.rs"]
+mod boot;
+#[path = "dos_cmds.rs"]
+mod dos_cmds;
+#[path = "linux_cmds.rs"]
+mod linux_cmds;
+pub use linux_cmds::Cmatrix;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -47,6 +54,19 @@ pub enum Action {
     Sound(String),
     Tone(f32, u64),
     SetActivity(Activity),
+    Cursor(bool),
+    /// Wait for a key, for at most this many real (not warp-scaled) ms.
+    KeyWait(Option<u64>),
+    /// One frame per step; main.rs re-queues it until done or a key arrives.
+    Cmatrix(Box<Cmatrix>),
+    /// Move the output position, zero-based column and row.
+    Goto(usize, usize),
+    /// DOSSound.click 0x1000cd9a0.
+    Click,
+    /// DOSSound.queue: play after what is playing.
+    QueueSound(String),
+    /// Boot another system once everything queued before this has been shown.
+    Boot(Mode),
     Quit,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +110,9 @@ pub struct Machine {
     pub basic: BTreeMap<u32, String>,
     pub input_ready: bool,
     pub unix_fs: crate::unixfs::UnixFs,
+    /// Random draws: `rng(&mut seed, n)` is in 0..n.
+    pub rng: fn(&mut u64, u64) -> u64,
+    pub seed: u64,
 }
 
 impl Machine {
@@ -123,6 +146,11 @@ impl Machine {
             basic: BTreeMap::new(),
             input_ready: false,
             unix_fs: crate::unixfs::UnixFs::default(),
+            rng: linux_cmds::xorshift,
+            seed: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u64,
         }
     }
     fn unix_entry(&self, path: &str) -> Option<&crate::unixfs::UnixEntry> {
@@ -162,12 +190,15 @@ impl Machine {
     pub fn prompt(&self) -> String {
         if let Some(pending) = &self.pending {
             return match pending {
-                Pending::Format(_) | Pending::Delete(_) => String::new(),
+                Pending::Format(_) => "Continue format (Y/N)? ".into(),
+                Pending::Delete(_) => {
+                    "All files in directory will be deleted! Are you sure (Y/N)? ".into()
+                }
                 Pending::Label(d) => format!("Enter volume label for drive {d} [max. 11 char.]: "),
                 Pending::Date => "Enter new date (dd-mm-yy): ".into(),
                 Pending::Time => "Enter new time: ".into(),
                 Pending::Password => "Enter password: ".into(),
-                Pending::DriveA => "Abort, Retry, Ignore? ".into(),
+                Pending::DriveA => "Abort, Retry, Ignore?".into(),
             };
         }
         match self.mode {
@@ -193,166 +224,23 @@ impl Machine {
         self.input_ready = false;
         self.screen.fg = 7;
         self.screen.bg = 0;
+        self.screen.cursor = true;
         self.screen.resize(80, 25);
         self.queue.push_back(Action::Clear);
         match mode {
             Mode::Dos => {
                 self.cwd = "C:\\".into();
-                self.line("  AWARD Modular BIOS v4.50PG");
-                self.line("  Copyright (C) 1994-95, Award Software, Inc.");
-                self.line("");
-                self.line("  Pentium(R) CPU");
-                self.line("");
-                for n in (0..=32768).step_by(1024) {
-                    self.queue.push_back(Action::At(
-                        0,
-                        5,
-                        format!("Memory Test : {n:5}K OK"),
-                        7,
-                        0,
-                    ));
-                    self.delay(20);
-                }
-                self.queue.push_back(Action::Tone(1000.0, 120));
-                self.queue
-                    .push_back(Action::At(0, 23, "Press DEL to enter SETUP".into(), 7, 0));
-                self.queue.push_back(Action::At(
-                    0,
-                    24,
-                    "11/20/95-TRITON-PI-5XTP4-00".into(),
-                    7,
-                    0,
-                ));
-                self.delay(700);
-                self.queue
-                    .push_back(Action::Sound("floppy_calibrate_long".into()));
-                self.queue.push_back(Action::At(
-                    0,
-                    7,
-                    "  Award Plug and Play BIOS Ext. v1.0A".into(),
-                    7,
-                    0,
-                ));
-                self.queue.push_back(Action::At(
-                    0,
-                    8,
-                    "  Copyright (C) 1995, Award Software, Inc.".into(),
-                    7,
-                    0,
-                ));
-                self.queue.push_back(Action::At(
-                    0,
-                    10,
-                    "  Initializing Plug and Play Cards....".into(),
-                    7,
-                    0,
-                ));
-                self.delay(600);
-                self.queue
-                    .push_back(Action::At(0, 11, "  PnP Init Completed".into(), 7, 0));
-                self.delay(400);
-                self.queue.push_back(Action::Clear);
-                for s in [
-                    " CPU-Type      : Pentium                   Base Memory   :      640 K ",
-                    " Co-Processor  : Installed                 Ext. Memory   :    31744 K ",
-                    " CPU Clock     : 166 Mhz                   Cache Memory  :      256 K ",
-                    " Diskette Drive A : 1.44 MB, 3,5in.        Display Type      :  EGA/VGA",
-                    " Diskette Drive B : None                    Serial Port(s)    :  3F8 2F8",
-                    " Pri. Master Disk : User Type,  730 MB      Parallel Port(s)  :  3BC    ",
-                    " Sec. Master Disk : User Type, 2111 MB                                  ",
-                    " Pri. Slave Disk  : User Type, 1277 MB                                  ",
-                    " Sec. Slave Disk  : None                                                ",
-                    "Pipelined Burst Cache SRAM",
-                ] {
-                    self.line(s);
-                }
-                self.delay(800);
-                self.line("Starting Windows 95...");
-                self.delay(800);
-                self.queue.push_back(Action::Clear);
-                self.line("Microsoft Windows 95 Startup Menu");
-                self.line("─────────────────────────────────");
-                self.line("");
-                self.line("");
-                // 0x1000c0a5d..0x1000c1038: displays 05 through 00,
-                // each for twenty warp-scaled 50 ms iterations.
-                self.queue.push_back(Action::BootMenu(6000));
-                // bootDOSOnce 0x1000c1129..0x1000c132e: the DOS path waits
-                // up to 2 s before clearing, then up to 2 s before its F-key
-                // hint. The original permits keypresses to interrupt these waits.
-                self.queue.push_back(Action::BootKeyDelay(2000));
-                self.queue.push_back(Action::Clear);
-                self.line("");
-                self.line("");
-                self.queue.push_back(Action::BootKeyDelay(2000));
-                self.line("F5= Safety Mode  Shift+F5=DOS-Prompt    Shift+F8=Single Step Mode [N]");
-                self.delay(1000);
-                self.line("Keyboard driver loaded.");
-                self.delay(1000);
-                self.line("DOSKEY installed.");
-                self.line("");
-                self.version();
+                self.dos_boot();
             }
-            Mode::Linux => {
-                self.line("GNU GRUB  version 2.06");
-                self.line("");
-                for s in [
-                    "| Debian GNU/Linux                                       |",
-                    "| Advanced options for Debian GNU/Linux                  |",
-                    "| Memory test (memtest86+)                               |",
-                ] {
-                    self.line(s);
-                }
-                self.delay(1000);
-                self.queue.push_back(Action::Clear);
-                self.line("Loading Linux 6.1.0-13-amd64 ...");
-                self.line("Loading initial ramdisk ...");
-                self.delay(500);
-                // Long boot messages are recovered from the Debian compilation unit.
-                let candidates = self.reference.strings("debianBootSequence");
-                for s in candidates.into_iter().filter(|s| s.starts_with("[    ")) {
-                    self.line(s);
-                    self.delay(15);
-                }
-                self.line("Welcome to Debian GNU/Linux 12 (bookworm)!");
-                for s in [
-                    "Started Journal Service.",
-                    "Mounted /home.",
-                    "Started Network Time Synchronization.",
-                    "Started OpenBSD Secure Shell server.",
-                    "Started nginx - high performance web server.",
-                    "Reached target Multi-User System.",
-                    "Reached target Graphical Interface.",
-                ] {
-                    self.queue.push_back(Action::Color(10, 0));
-                    self.line(format!("[  OK  ] {s}"));
-                    self.delay(80);
-                }
-                self.queue.push_back(Action::Color(7, 0));
-                self.line("");
-                self.line("Debian GNU/Linux 12 srv-01 tty1");
-                self.line("");
-                self.line("srv-01 login: root");
-                self.delay(300);
-                self.line("Linux srv-01 6.1.0-13-amd64 #1 SMP Debian 6.1.55-1 x86_64");
-                self.line("");
-                self.line(
-                    "The programs included with the Debian GNU/Linux system are free software;",
-                );
-                self.line("the exact distribution terms for each program are described in the");
-                self.line("individual files in /usr/share/doc/*/copyright.");
-                self.line("");
-                self.line("Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY, to the extent");
-                self.line("permitted by applicable law.");
-                self.line("");
-                self.unix_cwd = "/root".into();
-            }
+            Mode::Linux => self.linux_boot(),
             Mode::C64 => {
                 self.screen.fg = 14;
                 self.screen.bg = 1;
                 self.screen.resize(40, 25);
                 self.queue.push_back(Action::Clear);
-                if !self.replay_trace("c64") {
+                if self.replay_trace("c64") {
+                    self.c64_return_to_dos();
+                } else {
                     self.line("");
                     self.line("    **** COMMODORE 64 BASIC V2 ****");
                     self.line("");
@@ -475,14 +363,7 @@ impl Machine {
             return;
         }
         if cmd == "BOOT" && self.mode != Mode::Linux {
-            match arg.to_uppercase().as_str() {
-                "" | "DOS" => self.boot(Mode::Dos),
-                "LINUX" | "UNIX" => self.boot(Mode::Linux),
-                "C64" => self.boot(Mode::C64),
-                "ATARI" | "ST" | "TOS" => self.boot(Mode::Atari),
-                "QL" => self.boot(Mode::Ql),
-                _ => self.line("Use BOOT DOS, LINUX, C64, ATARI or QL"),
-            }
+            self.cmd_boot(args);
             return;
         }
         match self.mode {
@@ -529,6 +410,7 @@ impl Machine {
             "CD" | "CHDIR" => {
                 if arg.is_empty() {
                     self.line(self.cwd.clone());
+                    self.line("");
                 } else {
                     let p = vfs::normalize(&self.cwd, &arg);
                     if self.fs.directories.contains_key(&p) {
@@ -538,7 +420,7 @@ impl Machine {
                     }
                 }
             }
-            "TYPE" => self.type_file(&arg),
+            "TYPE" => self.cmd_type(&arg),
             "TREE" => {
                 self.line(format!("Directory PATH listing for Volume {}", self.volume));
                 self.line(format!("Volume Serial Number is {}", self.serial));
@@ -547,47 +429,9 @@ impl Machine {
                 self.draw_tree("C:\\", &children, "");
                 self.line("");
             }
-            "COPY" | "MOVE" | "REN" | "RENAME" => {
-                if args.len() < 2 {
-                    self.line("Required parameter missing");
-                } else {
-                    let src = vfs::normalize(&self.cwd, &args[0]);
-                    let dst = vfs::normalize(&self.cwd, &args[1]);
-                    let (_, items) = self.fs.list(&self.cwd, &args[0]);
-                    let mut count = 0;
-                    for f in items.into_iter().filter(|f| !f.directory) {
-                        let source = if src.contains('*') || src.contains('?') {
-                            let (d, _) = vfs::split(&src);
-                            vfs::normalize(&d, &f.full_name())
-                        } else {
-                            src.clone()
-                        };
-                        if self.fs.copy(&source, &dst, cmd != "COPY") {
-                            count += 1;
-                        }
-                    }
-                    if count == 0 {
-                        self.line(format!("File not found - {}", args[0]));
-                    }
-                    self.line(format!(
-                        "        {count} file(s) {}",
-                        if cmd == "COPY" { "copied" } else { "moved" }
-                    ));
-                }
-            }
-            "DEL" | "ERASE" => {
-                if arg.is_empty() {
-                    self.line("Required parameter missing");
-                } else {
-                    let p = vfs::normalize(&self.cwd, &arg);
-                    if arg.contains('*') {
-                        self.line("All files in directory will be deleted! Are you sure (Y/N)? ");
-                        self.pending = Some(Pending::Delete(p));
-                    } else if !self.fs.delete(&p) {
-                        self.line(format!("File not found - {arg}"));
-                    }
-                }
-            }
+            "COPY" => self.cmd_transfer(args, false),
+            "MOVE" | "REN" | "RENAME" => self.cmd_transfer(args, true),
+            "DEL" | "ERASE" => self.cmd_del(args),
             "FORMAT" => {
                 if arg.is_empty() {
                     self.line("Required parameter missing");
@@ -596,7 +440,6 @@ impl Machine {
                     self.line(format!(
                         "WARNING: All data on drive {drive} will be deleted!"
                     ));
-                    self.line("Continue format (Y/N)? ");
                     self.pending = Some(Pending::Format(drive));
                 }
             }
@@ -687,34 +530,15 @@ impl Machine {
                 self.line("");
             }
             "RUNSAVER" => self.queue.push_back(Action::SetActivity(Activity::Saver)),
-            "A:" => {
-                self.line("Not ready reading drive A");
-                self.pending = Some(Pending::DriveA);
-            }
+            "A:" => self.cmd_drive_a(),
             "LM" | "LANDMARK" => self
                 .queue
                 .push_back(Action::SetActivity(Activity::Landmark)),
-            "FDOS" => {
-                self.line("  FakeDOS cross-platform reconstruction");
-                self.line("  Original: (C) 1991-2026 by Klaus & Roger");
-                self.line(format!("    Warp Factor : {}", self.warp));
-                self.line(format!("    Sound       : {}", self.sound));
-                self.line("  May the FAKE be with you!");
-            }
+            "FDOS" => self.cmd_fdos(),
+            "REALVER" => self.cmd_realver(),
             "DEFRAG" | "DEFRAG.EXE" => self.queue.push_back(Action::SetActivity(Activity::Defrag)),
             "CRASH" => self.queue.push_back(Action::SetActivity(Activity::Crash)),
-            "PENTAGON" => {
-                self.line("Initializing modem.....");
-                self.queue.push_back(Action::Sound("modem_dial".into()));
-                self.delay(2000);
-                self.line("ATDT 0,0015552318374");
-                self.queue.push_back(Action::Sound("modem_connect".into()));
-                self.delay(3000);
-                self.line("Wait while initializing logon procedure.......");
-                self.delay(1000);
-                self.line("Connect to US headquarters");
-                self.pending = Some(Pending::Password);
-            }
+            "PENTAGON" => self.cmd_pentagon(),
             "ATA" | "ATA.EXE" => self.boot(Mode::Atari),
             "QL" | "QL.EXE" => self.boot(Mode::Ql),
             "FI" | "FI.EXE" | "FAKEINV" => self
@@ -731,7 +555,7 @@ impl Machine {
                 self.line("Resident part of PRINT is loaded");
                 self.line("Printer queue is empty");
             }
-            "MODE" => self.line("Status for device CON:"),
+            "MODE" => self.cmd_mode(args),
             "HDD" => self.line("HDD is ON! But hey, the function is disabled permanently!"),
             _ => self.line("Command or filename not found"),
         }
@@ -749,6 +573,7 @@ impl Machine {
                     self.pending = None;
                 }
                 Pending::Password => {
+                    self.pentagon_auto_password();
                     self.confirm(Pending::Password, "");
                 }
                 _ => {}
@@ -756,13 +581,13 @@ impl Machine {
         }
     }
     /// drawTree (0x1000bbcb0): recursively walk the recovered child arrays.
-    /// The original uses CP437 bytes converted to À/Ã/Ä/³ and waits 50 ms
-    /// after each emitted entry.
+    /// The original literals are À/Ã/Ä/³, which its screen takes as the CP437
+    /// codes for └ ├ ─ │. It waits 50 ms after each emitted entry.
     fn draw_tree(&mut self, path: &str, children: &[String], prefix: &str) {
         for (index, name) in children.iter().enumerate() {
             let last = index + 1 == children.len();
-            let connector = if last { "À" } else { "Ã" };
-            self.line(format!("{prefix}{connector}ÄÄÄ{name}"));
+            let connector = if last { "└" } else { "├" };
+            self.line(format!("{prefix}{connector}───{name}"));
             self.delay(50);
             let child_path = if path == "C:\\" {
                 format!("{path}{name}")
@@ -775,7 +600,7 @@ impl Machine {
                 .get(&child_path)
                 .cloned()
                 .unwrap_or_default();
-            let next_prefix = format!("{prefix}{}", if last { "    " } else { "³   " });
+            let next_prefix = format!("{prefix}{}", if last { "    " } else { "│   " });
             self.draw_tree(&child_path, &grandchildren, &next_prefix);
         }
     }
@@ -795,27 +620,6 @@ impl Machine {
         self.line(format!("      {count:3} file(s) {bytes:12} bytes"));
         self.line("              1,273,356,288 bytes free");
     }
-    fn type_file(&mut self, arg: &str) {
-        if arg.is_empty() {
-            self.line("Required parameter missing");
-            return;
-        }
-        let path = vfs::normalize(&self.cwd, arg);
-        if let Some(f) = self.fs.get(&path) {
-            if f.directory {
-                self.line(format!("Access denied - {arg}"));
-                return;
-            }
-            let name = f.full_name();
-            if let Some(text) = self.reference.file_contents.get(&name).cloned() {
-                self.lines(text.lines().map(str::to_owned));
-            } else {
-                self.line("File has no readable content.");
-            }
-        } else {
-            self.line(format!("File not found - {arg}"));
-        }
-    }
     fn confirm(&mut self, pending: Pending, line: &str) {
         match pending {
             Pending::Format(d) => {
@@ -825,31 +629,38 @@ impl Machine {
                     for n in 0..=100 {
                         self.queue
                             .push_back(Action::Write(format!("\r{n}% formatted")));
-                        self.delay(50 + (n * 71 % 151));
+                        let ms = 50 + self.random(151);
+                        self.delay(ms);
                     }
                     self.line("");
                     self.line("Format complete.");
                     self.line("");
                     self.pending = Some(Pending::Label(d));
+                } else {
+                    self.line("");
                 }
             }
+            // cmdFormat 0x1000bc3c0, after the label prompt.
             Pending::Label(_) => {
-                self.volume = line.chars().take(11).collect::<String>().to_uppercase();
+                if !line.is_empty() {
+                    let label = line.chars().take(11).collect::<String>().to_uppercase();
+                    self.volume = label.trim().to_owned();
+                    self.line(format!("Volume label: {}", self.volume));
+                }
+                self.line("");
             }
             Pending::Delete(p) => {
                 if line.trim().eq_ignore_ascii_case("y") {
-                    self.fs.delete(&p);
+                    self.delete_files(&p);
                 }
             }
-            Pending::Password => {
-                self.line("ACCESS DENIED");
-                self.queue
-                    .push_back(Action::SetActivity(Activity::Pentagon));
-            }
+            Pending::Password => self.pentagon_refuse(),
+            // cmdDriveA 0x1000b67ff..0x1000b68d0: R tries again.
             Pending::DriveA => {
                 if line.trim().eq_ignore_ascii_case("r") {
-                    self.line("Not ready reading drive A");
-                    self.pending = Some(Pending::DriveA);
+                    self.cmd_drive_a();
+                } else {
+                    self.line("");
                 }
             }
             Pending::Date | Pending::Time => {}
@@ -932,11 +743,8 @@ impl Machine {
             self.queue.push_back(Action::Write(format!("  ] {a} {b}")));
             self.line("");
             // 0x1000877df: 0x3c + SystemRandomNumberGenerator.next(upperBound: 0x65)
-            let n = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .subsec_nanos() as u64;
-            self.delay(0x3c + n % 0x65);
+            let n = self.random(0x65);
+            self.delay(0x3c + n);
         }
         self.delay(0x12c);
         self.line("Sending SIGTERM to remaining processes...");
@@ -982,6 +790,9 @@ impl Machine {
             self.line(format!("bash: {lower}: command not found"));
             return;
         }
+        if self.linux_command(cmd, arg) {
+            return;
+        }
         if !matches!(cmd, "PWD" | "HISTORY") {
             // The original's ss handler ignores arguments. ip selects a fixed
             // address/link or route response by its first whitespace token.
@@ -993,28 +804,22 @@ impl Machine {
                     "r" | "route" => Some("route"),
                     _ => None,
                 },
-                "apt" | "apt-get" if arg.split_whitespace().next() == Some("upgrade") => {
-                    Some("upgrade")
-                }
                 _ => None,
             };
-            let trace = self
-                .reference
-                .unix_dispatch
-                .responses
-                .iter()
-                .find(|r| r.command == lower && r.args == arg && r.unresolved.is_none())
-                .or_else(|| {
-                    trace_args.and_then(|a| {
-                        self.reference.unix_dispatch.responses.iter().find(|r| {
-                            (r.command == lower
-                                || (lower == "apt-get" && a == "upgrade" && r.command == "apt"))
-                                && r.args == a
-                                && r.unresolved.is_none()
+            let trace =
+                self.reference
+                    .unix_dispatch
+                    .responses
+                    .iter()
+                    .find(|r| r.command == lower && r.args == arg && r.unresolved.is_none())
+                    .or_else(|| {
+                        trace_args.and_then(|a| {
+                            self.reference.unix_dispatch.responses.iter().find(|r| {
+                                r.command == lower && r.args == a && r.unresolved.is_none()
+                            })
                         })
                     })
-                })
-                .cloned();
+                    .cloned();
             if let Some(trace) = trace {
                 let link_only =
                     lower == "ip" && matches!(arg.split_whitespace().next(), Some("l" | "link"));
@@ -1241,52 +1046,6 @@ impl Machine {
                 let object = arg.split_whitespace().next().unwrap_or("");
                 self.line(format!("Object \"{object}\" is unknown, try \"ip help\"."));
             }
-            "APT" | "APT-GET" => {
-                let operation = arg.split_whitespace().next().unwrap_or("");
-                if operation == "update" {
-                    // 0x100058480: each line is followed by a random 80..250ms delay.
-                    for row in apt_rows::UPDATE {
-                        self.line(*row);
-                        // Fixed lower bound is a deterministic approximation of the random delay.
-                        self.delay(80);
-                    }
-                    return;
-                }
-                if operation == "list" {
-                    // 0x100058b70 tests substring containment, upgradable first.
-                    self.line("Listing... Done");
-                    if arg.contains("--upgradable") {
-                        for row in apt_rows::UPGRADABLE {
-                            self.line(*row);
-                        }
-                    } else if arg.contains("--installed") {
-                        for row in apt_rows::INSTALLED {
-                            self.line(*row);
-                            self.delay(15);
-                        }
-                    } else {
-                        self.line("(showing 50000+ packages — use --installed or --upgradable)");
-                    }
-                    return;
-                }
-                if operation == "remove" {
-                    // unix apt handler: bounded UnixTrace probes for both aliases,
-                    // including missing, multiple and option-like package names.
-                    let package = arg.trim_start().strip_prefix(operation).unwrap().trim();
-                    self.line("Reading package lists... Done");
-                    self.line("Building dependency tree... Done");
-                    self.line("Reading state information... Done");
-                    self.line(format!("E: Unable to locate package {package}"));
-                    return;
-                }
-                // Known operations without complete traces remain unimplemented;
-                // this is a placeholder, not an observed original response.
-                if matches!(operation, "update" | "install" | "list" | "upgrade") {
-                    self.line(format!("bash: {}: command not found", cmd.to_lowercase()));
-                    return;
-                }
-                self.line(format!("E: Invalid operation {operation}"));
-            }
             // unixExecuteCommand 0x100089102 calls exitPasswordAccepted 0x1000c6b50,
             // which accepts at once when DOSLogic+0x130 is empty (default, init
             // 0x1000b2954; only a config PASSWORD= line sets it, not modelled).
@@ -1503,17 +1262,17 @@ mod tests {
             .iter()
             .position(|a| matches!(a, Action::BootMenu(_)))
             .unwrap();
-        assert!(matches!(actions[menu + 1], Action::BootKeyDelay(2000)));
-        assert!(matches!(actions[menu + 2], Action::Clear));
+        // Row 24 is cleared, then two interruptible waits around the clear.
+        assert!(matches!(actions[menu + 1], Action::At(0, 23, s, ..) if s.trim().is_empty()));
+        assert!(matches!(actions[menu + 2], Action::BootKeyDelay(2000)));
+        assert!(matches!(actions[menu + 3], Action::Clear));
+        assert!(matches!(actions[menu + 4], Action::Goto(0, 2)));
         assert!(matches!(actions[menu + 5], Action::BootKeyDelay(2000)));
-        assert!(
-            matches!(actions[menu + 6], Action::Line(s) if s == "F5= Safety Mode  Shift+F5=DOS-Prompt    Shift+F8=Single Step Mode [N]")
-        );
-        assert!(matches!(actions[menu + 7], Action::Delay(1000)));
-        assert!(matches!(actions[menu + 8], Action::Line(s) if s == "Keyboard driver loaded."));
-        assert!(matches!(actions[menu + 9], Action::Delay(1000)));
-        assert!(matches!(actions[menu + 10], Action::Line(s) if s == "DOSKEY installed."));
+        assert!(matches!(actions[menu + 6], Action::Line(s) if s == "Keyboard driver loaded."));
+        assert!(matches!(actions[menu + 16], Action::Delay(100)));
+        assert!(matches!(actions[menu + 17], Action::Line(s) if s == "DOSKEY installed."));
     }
+
     #[test]
     fn format_requires_argument() {
         let mut m = machine();
@@ -1592,7 +1351,10 @@ mod tests {
         m.mode = Mode::Linux;
         m.command("reboot");
         assert!(lines_of(&m).iter().any(|s| s == "Restarting system."));
-        assert!(lines_of(&m).iter().any(|s| s.starts_with("GNU GRUB")));
+        assert!(m
+            .queue
+            .iter()
+            .any(|a| matches!(a, Action::At(0, 1, s, ..) if s.starts_with("GNU GRUB"))));
     }
     fn linux_output(m: &mut Machine, line: &str) -> Vec<String> {
         m.mode = Mode::Linux;
@@ -1882,5 +1644,40 @@ mod tests {
         let lines = lines_of(&m);
         assert!(lines.contains(&"1  echo one".to_string()));
         assert!(lines.contains(&"2  echo two".to_string()));
+    }
+    #[test]
+    fn linux_boot_shows_grub_units_and_login() {
+        let mut m = machine();
+        m.boot(Mode::Linux);
+        let screen = render(&m);
+        assert!(screen.iter().any(|l| l == "[  OK  ] Started Cron daemon."));
+        assert!(screen.iter().any(|l| l == "srv-01 login: root"));
+        assert!(screen
+            .iter()
+            .any(|l| l == &format!("Password: {}", "*".repeat(22))));
+        assert!(screen.last().unwrap().starts_with("Last login: "));
+    }
+    /// The lines written by Line and Write actions, typing mistakes applied.
+    fn render(m: &Machine) -> Vec<String> {
+        let mut lines = vec![String::new()];
+        for action in &m.queue {
+            let (text, newline) = match action {
+                Action::Line(s) => (s, true),
+                Action::Write(s) => (s, false),
+                _ => continue,
+            };
+            for c in text.chars() {
+                if c == '\u{8}' {
+                    lines.last_mut().unwrap().pop();
+                } else {
+                    lines.last_mut().unwrap().push(c);
+                }
+            }
+            if newline {
+                lines.push(String::new());
+            }
+        }
+        lines.pop_if(|l| l.is_empty());
+        lines
     }
 }

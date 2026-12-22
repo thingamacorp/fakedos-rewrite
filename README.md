@@ -128,8 +128,8 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
 
 ## Known gaps
 
-- Some boot sequences, command responses (such as `apt install`) and guest-mode
-  idle scripts are incomplete.
+- The QL guest is a stub (no SuperBASIC or Psion programs), and guest-mode idle
+  scripts are incomplete.
 - Some window positions, game behaviour and layouts are approximations. Guesses
   are marked in the source.
 - No settings window, tray icon, global idle detection, installer, command log

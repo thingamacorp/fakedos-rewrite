@@ -298,6 +298,13 @@ fn run() -> Result<(), String> {
                         }
                         continue;
                     }
+                    // cmatrix: any key ends the animation.
+                    let waiting = machine.queue.len();
+                    machine.queue.retain(|a| !matches!(a, Action::Cmatrix(_)));
+                    if machine.queue.len() != waiting {
+                        next_action = now;
+                        continue;
+                    }
                     if boot_key_wait {
                         boot_key_seen = true;
                         boot_key_wait = false;
@@ -433,8 +440,17 @@ fn run() -> Result<(), String> {
                         && !matches!(machine.mode, Mode::Windows | Mode::Atari)
                         && input.chars().count() < 240
                     {
-                        input.extend(text.chars().filter(|c| !c.is_control()));
                         last_input = now;
+                        if machine.pending == Some(machine::Pending::DriveA) {
+                            // cmdDriveA takes one key: A, R or I.
+                            let key = text.chars().next().unwrap_or(' ').to_ascii_uppercase();
+                            if "ARI".contains(key) {
+                                input = key.to_string();
+                                submit(&mut machine, &mut input);
+                            }
+                        } else {
+                            input.extend(text.chars().filter(|c| !c.is_control()));
+                        }
                     }
                 }
                 Event::MouseMotion { x, y, .. } => {
@@ -537,6 +553,45 @@ fn run() -> Result<(), String> {
                     Action::Write(s) => machine.screen.write(&s),
                     Action::Clear => machine.screen.clear(),
                     Action::Quit => machine.exited = true,
+                    Action::Cursor(visible) => machine.screen.cursor = visible,
+                    Action::KeyWait(ms) => {
+                        boot_key_wait = true;
+                        // None: until a key, which resets next_action.
+                        next_action = now + Duration::from_millis(ms.unwrap_or(1 << 40));
+                        break;
+                    }
+                    Action::Cmatrix(mut matrix) => {
+                        if matrix.step(&mut machine.screen) {
+                            machine.queue.push_front(Action::Cmatrix(matrix));
+                            let d = machine::scaled_delay(50, machine.warp);
+                            next_action = now + d;
+                            break;
+                        }
+                    }
+                    Action::Goto(x, y) => machine.screen.goto(x, y),
+                    Action::Click => {
+                        if machine.sound {
+                            if let Some(a) = &audio {
+                                a.click();
+                            }
+                        }
+                    }
+                    Action::QueueSound(name) => {
+                        if machine.sound {
+                            if let Some(a) = &audio {
+                                let path = options.assets.join(format!("{name}.wav"));
+                                if let Err(e) = a.queue_wav(&path) {
+                                    eprintln!("Sound {name}: {e}");
+                                }
+                            }
+                        }
+                    }
+                    Action::Boot(mode) => {
+                        let rest = std::mem::take(&mut machine.queue);
+                        machine.boot(mode);
+                        machine.queue.extend(rest);
+                        break;
+                    }
                     Action::Color(f, b) => {
                         machine.screen.fg = f;
                         machine.screen.bg = b;
@@ -840,12 +895,12 @@ fn run() -> Result<(), String> {
             let mut shown = machine.screen.clone();
             if let Some((deadline, duration, choice)) = boot_menu {
                 // bootDOSOnce 0x1000c0888..0x1000c0b18 and showChoice
-                // 0x1000c13e0: 1-based rows 5, 6 and 24; padded 28-cell choices.
-                shown.at(0, 23, "  Choice:         Remaining:", 7, 0);
-                shown.at(10, 23, &choice.to_string(), 7, 0);
+                // 0x1000c13e0: 1-based rows 5, 6 and 8; padded 28-cell choices.
+                shown.at(0, 7, "  Choice:         Remaining:", 7, 0);
+                shown.at(10, 7, &choice.to_string(), 7, 0);
                 let remaining = deadline.saturating_duration_since(now).as_nanos();
                 let seconds = (remaining * 6).saturating_sub(1) / duration.as_nanos();
-                shown.at(28, 23, &format!("{seconds:02}"), 7, 0);
+                shown.at(28, 7, &format!("{seconds:02}"), 7, 0);
                 shown.at(
                     0,
                     4,
@@ -863,7 +918,7 @@ fn run() -> Result<(), String> {
                 shown.cursor = false;
             } else if ready {
                 shown.write(&machine.prompt());
-                shown.write(&input);
+                shown.write(&echo(&machine, &input));
             } else if exit_prompt.is_none() {
                 shown.cursor = false;
             }
@@ -1012,9 +1067,17 @@ impl Desktop {
 fn submit(machine: &mut Machine, input: &mut String) {
     let prompt = machine.prompt();
     machine.screen.write(&prompt);
-    machine.screen.writeln(input);
+    machine.screen.writeln(&echo(machine, input));
     let command = std::mem::take(input);
     machine.command(&command);
+}
+/// cmdPentagon reads its password masked.
+fn echo(machine: &Machine, input: &str) -> String {
+    if machine.pending == Some(machine::Pending::Password) {
+        "*".repeat(input.chars().count())
+    } else {
+        input.to_owned()
+    }
 }
 fn key_to_activity(key: Keycode) -> Key {
     match key {

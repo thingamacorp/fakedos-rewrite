@@ -259,6 +259,12 @@ impl<R: RandomSource> Ghost<R> {
         self.type_command(true);
         std::mem::take(&mut self.events)
     }
+    /// typeslow with errors for text outside the command deck (debianLogin).
+    pub fn type_text(&mut self, text: &str) {
+        self.command = text.into();
+        self.case = 0;
+        self.type_command(true);
+    }
     fn type_command(&mut self, errors: bool) {
         self.events.clear();
         for c in self.command.clone().chars() {

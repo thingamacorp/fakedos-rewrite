@@ -260,6 +260,13 @@ impl Audio {
             m.stop();
         }
     }
+    pub fn queue_wav(&self, path: &Path) -> Result<(), String> {
+        let (samples, rate) = parse_wav(&std::fs::read(path).map_err(|e| e.to_string())?)?;
+        if let Ok(mut m) = self.mixer.lock() {
+            m.queue(samples, rate);
+        }
+        Ok(())
+    }
     pub fn wav(&self, path: &Path) -> Result<(), String> {
         let (samples, rate) = parse_wav(&std::fs::read(path).map_err(|e| e.to_string())?)?;
         if let Ok(mut m) = self.mixer.lock() {

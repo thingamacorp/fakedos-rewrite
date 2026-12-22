@@ -73,10 +73,12 @@ fn chkdsk_matches_executed_original_routine() {
 #[ignore = "requires privately recovered original data"]
 fn bundled_autoexec_is_used() {
     let mut m = machine();
-    let expected = m.reference.file_contents["AUTOEXEC.BAT"]
+    let mut expected = m.reference.file_contents["AUTOEXEC.BAT"]
         .lines()
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    // cmdType ends every path with a blank line (0x1000bae89).
+    expected.push(String::new());
     assert_eq!(output(&mut m, "type autoexec.bat"), expected);
 }
 #[test]
@@ -145,24 +147,25 @@ fn vol_and_tree_headers_match_recovered_strings() {
         ]
     );
     let tree = output(&mut m, "tree");
+    // The literals are Latin-1 spellings of the CP437 line characters.
     assert_eq!(
         tree,
         vec![
             "Directory PATH listing for Volume MS-DOS",
             "Volume Serial Number is 1830-AZF7",
             "C:\\",
-            "ÃÄÄÄDOS",
-            "ÃÄÄÄWINDOWS",
-            "³   ÃÄÄÄSYSTEM",
-            "³   ÃÄÄÄCOMMAND",
-            "³   ÃÄÄÄTEMP",
-            "³   ÃÄÄÄFONTS",
-            "³   ÃÄÄÄHELP",
-            "³   ÀÄÄÄMEDIA",
-            "ÃÄÄÄPROGRAMME",
-            "³   ÃÄÄÄTOOLS",
-            "³   ÀÄÄÄGAMES",
-            "ÀÄÄÄTEMP",
+            "├───DOS",
+            "├───WINDOWS",
+            "│   ├───SYSTEM",
+            "│   ├───COMMAND",
+            "│   ├───TEMP",
+            "│   ├───FONTS",
+            "│   ├───HELP",
+            "│   └───MEDIA",
+            "├───PROGRAMME",
+            "│   ├───TOOLS",
+            "│   └───GAMES",
+            "└───TEMP",
             "",
         ]
     );
