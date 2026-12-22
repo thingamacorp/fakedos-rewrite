@@ -128,10 +128,13 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
 
 ## Known gaps
 
-- The QL guest is a stub (no SuperBASIC or Psion programs), and guest-mode idle
-  scripts are incomplete.
-- Some window positions, game behaviour and layouts are approximations. Guesses
-  are marked in the source.
+- QL Easel and Abacus are not drawn, and the Windows 95 and Atari guest demos
+  only pause instead of replaying pointer movement.
+- Programs started by ghost typing are cut off after a guessed 12 seconds.
+- `TYPE`'s pager does not quit on `q`, and a key press does not abort
+  `apt install` or `journalctl`.
+- Some layouts, timings and desktop details are approximations. Guesses are
+  marked in the source. Random sequences differ from the original's.
 - No settings window, tray icon, global idle detection, installer, command log
   or single-sound switches.
 - The original draws a decorative CRT monitor in its welcome and About windows;

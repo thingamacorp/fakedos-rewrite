@@ -30,21 +30,18 @@ cat /etc/passwd
 shutdown
 @wait 900
 boot c64
-10 PRINT "HELLO WORLD"
-20 PRINT "MAY THE FAKE BE WITH YOU!"
-list
-run
-@wait 100
-@capture 09-c64.png
+@wait 30
 boot dos
 landmark
 @wait 1200
 @capture 10-landmark.png
 @key escape
+@key escape
 defrag
 @wait 1000
 @capture 11-defrag.png
 @key escape
+@wait 2500
 @activity saver
 @wait 300
 @capture 12-saver.png
@@ -66,7 +63,7 @@ crash
 @capture 16-crash.png
 @key escape
 @mode windows
-@wait 100
+@wait 6000
 @capture 17-windows.png
 @fullscreen
 @wait 300
