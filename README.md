@@ -21,6 +21,13 @@ Everything happens inside the process: no command touches your real system.
 - Small games, and the screen saver
 - Idle "ghost typing", with typos
 
+## Install
+
+Download a build from the
+[releases page](https://github.com/thingamacorp/fakedos-rewrite/releases) and
+follow the [setup guide](docs/setup.md). The sections below are for working from
+source.
+
 ## Getting the data
 
 The repository does not include the original application, its fonts or its
@@ -143,8 +150,7 @@ shortcuts). Keep `SDL3.dll` beside them. The screen saver looks
 for `recovered/` (and `assets/` for sounds) next to itself, so copy
 `research/local/recovered` there, then right-click the `.scr` and choose
 *Install*. It leaves on any key, click or mouse movement, covers one display, and
-shows nothing in the preview box. Fullscreen, audio and the screen saver on
-Windows are untested.
+shows nothing in the preview box. The screen saver is untested on Windows.
 
 ## Tests
 

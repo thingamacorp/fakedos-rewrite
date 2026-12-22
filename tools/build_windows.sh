@@ -34,7 +34,8 @@ ln -sf "$builtins" "$compat/libgcc.a"
 # build-std needs x86_64-w64-mingw32-dlltool for import libraries.
 export PATH="$toolchain/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$toolchain/bin/x86_64-w64-mingw32-clang"
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$compat"
+# Keep the builder's own paths out of the binary.
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$compat --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=."
 export PKG_CONFIG_ALLOW_CROSS=1
 export PKG_CONFIG_LIBDIR="$sdl/lib/pkgconfig"
 cargo "+$nightly" build --release --target x86_64-pc-windows-gnu \
