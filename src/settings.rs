@@ -10,6 +10,41 @@ use std::path::{Path, PathBuf};
 
 /// Keys written for the five autorun guests, in `ghost::Guest::ALL` order.
 const GUEST_KEYS: [&str; 5] = ["AutoLinux", "AutoWin95", "AutoC64", "AutoAtari", "AutoQL"];
+/// `SoundEffect.rawValue` (0x1001337e0) in `allCases` order. `DOSConfig.save` writes
+/// each as `Sfx` plus the name with its first letter capitalised.
+const EFFECTS: [&str; 16] = [
+    "dosMemoryTest",
+    "dosPostBeep",
+    "dosFloppyBoot",
+    "dosDriveA",
+    "dosModem",
+    "dosLandmark",
+    "dosTurboPascal",
+    "dosFaketris",
+    "dosFakeInvaders",
+    "win95Disk",
+    "win95Floppy",
+    "atariFloppy",
+    "atariKeyClick",
+    "atariBell",
+    "qlMicrodrive",
+    "qlBeep",
+];
+/// One of the single sound switches. The guests' floppy, Atari and QL effects are
+/// kept in the file but those sounds are not played by this rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    MemoryTest,
+    PostBeep,
+    FloppyBoot,
+    DriveA,
+    Modem,
+    Landmark,
+    TurboPascal,
+    Faketris,
+    FakeInvaders,
+    Win95Disk,
+}
 /// `AutoGuest.levelNames` (0x100183a50..0x100183a80), matched ignoring case (0x100012b20).
 const LEVEL_NAMES: [&str; 4] = ["Off", "Rare", "Normal", "Often"];
 
@@ -30,8 +65,10 @@ pub struct Settings {
     pub saver_start: u64,
     pub warp: u8,
     pub password: String,
-    /// Parsed and kept; the command log itself is not implemented.
+    /// Append DOS commands to fdos.log.
     pub log: bool,
+    /// Bit n set: effect n of `EFFECTS` is off.
+    pub muted: u16,
     /// Parsed and kept; this rewrite never locks the machine.
     pub lock_on_exit: bool,
     pub sound_dos: bool,
@@ -59,6 +96,7 @@ impl Default for Settings {
             warp: 1,
             password: String::new(),
             log: false,
+            muted: 0,
             lock_on_exit: true,
             // Guess: SoundSystem.defaults (0x100012400) is taken to enable every system.
             sound_dos: true,
@@ -132,6 +170,11 @@ impl Settings {
                         s.auto_mix = n as usize;
                     }
                 }
+                _ if key.starts_with("SFX") => {
+                    if let Some(bit) = EFFECTS.iter().position(|e| e.to_uppercase() == key[3..]) {
+                        s.muted = s.muted & !(1 << bit) | u16::from(!flag(value)) << bit;
+                    }
+                }
                 _ => {
                     let Some(guest) = GUEST_KEYS.iter().position(|k| k.to_uppercase() == key)
                     else {
@@ -150,15 +193,14 @@ impl Settings {
         s
     }
 
-    /// The layout of `DOSConfig.save`. The per-effect `Sfx...` lines are left out because
-    /// single sound switches are not implemented.
+    /// The layout of `DOSConfig.save`.
     pub fn to_text(&self) -> String {
         let on = |b: bool| if b { "ON" } else { "OFF" };
         let mut text = format!(
             "# FakeDOS Configuration\n# Edit this file or use the SETUP command\n\
              AutoRun={}\nAutoTypeStart={}\nAutoDelay={}\nSound={}\nVolume={}\nBreak={}\n\
              HDD={}\nSaver={}\nSaverStart={}\nWarpFactor={}\nPassword={}\nLog={}\n\
-             LockOnExit={}\nSoundDOS={}\nSoundAta={}\nSoundQL={}\nSoundWin={}\nAutoMix={}\n",
+             LockOnExit={}\nSoundDOS={}\nSoundAta={}\nSoundQL={}\nSoundWin={}\n",
             on(self.auto_run),
             self.auto_type_start,
             self.auto_delay,
@@ -176,8 +218,13 @@ impl Settings {
             on(self.sound_atari),
             on(self.sound_ql),
             on(self.sound_windows),
-            self.auto_mix,
         );
+        for (bit, name) in EFFECTS.iter().enumerate() {
+            let (first, rest) = name.split_at(1);
+            let value = on(self.muted & 1 << bit == 0);
+            text += &format!("Sfx{}{rest}={value}\n", first.to_uppercase());
+        }
+        text += &format!("AutoMix={}\n", self.auto_mix);
         for (key, level) in GUEST_KEYS.iter().zip(self.guest_levels) {
             text += &format!("{key}={}\n", LEVEL_NAMES[level.min(3)]);
         }
@@ -223,6 +270,26 @@ impl Settings {
             Mode::Linux | Mode::C64 => true,
         }
     }
+}
+
+/// `writeToLog` 0x1000c9790: fdos.log beside the settings file, one
+/// "yyyy-MM-dd HH:mm:ss<tab>COMMAND<tab>parameters" line per DOS command.
+pub fn log_command(config: &Path, time: &str, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut words = line.split_whitespace();
+    let Some(command) = words.next() else {
+        return Ok(());
+    };
+    let params = words.collect::<Vec<_>>().join(" ");
+    let path = config.with_file_name("fdos.log");
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)?;
+    writeln!(file, "{time}\t{}\t{params}", command.to_uppercase())
 }
 
 /// `%APPDATA%\FakeDOS\fdos.cfg` on Windows, else `$XDG_CONFIG_HOME/FakeDOS/fdos.cfg`
@@ -342,5 +409,28 @@ mod tests {
         assert!(ends_session(Mode::Dos, " exit "));
         assert!(!ends_session(Mode::Dos, "logout"));
         assert!(!ends_session(Mode::Ql, "exit"));
+    }
+    #[test]
+    fn effect_switches_round_trip() {
+        let s = Settings::parse("SfxDosModem=OFF\nsfxqlbeep=no\nSfxUnknown=OFF\n");
+        assert_eq!(s.muted, 1 << 4 | 1 << 15);
+        let text = s.to_text();
+        assert!(text.contains("SoundWin=ON\nSfxDosMemoryTest=ON\n"));
+        assert!(text.contains("SfxDosModem=OFF\n"));
+        assert!(text.contains("SfxQlBeep=OFF\nAutoMix=2\n"));
+        assert_eq!(Settings::parse(&text), s);
+    }
+    #[test]
+    fn command_log_appends_tab_separated_lines() {
+        let dir = std::env::temp_dir().join(format!("fakedos-log-{}", std::process::id()));
+        let config = dir.join("fdos.cfg");
+        log_command(&config, "2026-03-07 09:05:04", "  dir   /w Games ").unwrap();
+        log_command(&config, "2026-03-07 09:05:05", "").unwrap();
+        log_command(&config, "2026-03-07 09:05:06", "cls").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("fdos.log")).unwrap(),
+            "2026-03-07 09:05:04\tDIR\t/w Games\n2026-03-07 09:05:06\tCLS\t\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

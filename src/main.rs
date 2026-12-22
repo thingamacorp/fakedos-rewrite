@@ -1,12 +1,13 @@
 use fakedos::{
     activities::{Activities, Key},
     audio::Audio,
+    clock,
     gem::Gem,
     graphics::{Font, Frame},
-    machine::{self, Action, Activity, Machine, Mode},
+    machine::{self, Action, Activity, Interrupt, Machine, Mode},
     reference::{self, Reference},
     screensaver::{self, InputWatch, Launch},
-    settings::{self, ExitPrompt, Settings},
+    settings::{self, Effect, ExitPrompt, Settings},
     vfs::Filesystem,
     win95::{Outcome, Win95},
 };
@@ -18,7 +19,7 @@ use sdl3::{
 };
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -124,6 +125,7 @@ fn run() -> Result<(), String> {
     machine.warp = options.warp.unwrap_or(settings.warp);
     machine.ghost = options.ghost && settings.auto_run;
     machine.sound = options.sound && settings.sound;
+    machine.muted = settings.muted;
     for (name, value) in [
         ("BREAK", settings.break_enabled),
         ("LOG", settings.log),
@@ -197,7 +199,6 @@ fn run() -> Result<(), String> {
     let mut exit_prompt: Option<ExitPrompt> = None;
     let mut input_watch = InputWatch::new(Instant::now());
     let mut next_ghost = Instant::now();
-    let mut activity_deadline: Option<Instant> = None;
     let mut director = fakedos::guest::Director::default();
     let mut guest_run: Option<fakedos::guest::Session> = None;
     let mut launching: Option<fakedos::ghost::Guest> = None;
@@ -226,6 +227,7 @@ fn run() -> Result<(), String> {
     let mut boot_menu: Option<(Instant, Duration, u8)> = None;
     let mut boot_key_wait = false;
     let mut boot_key_seen = false;
+    let mut page_wait = false;
     'app: loop {
         let frame_start = Instant::now();
         let now = Instant::now();
@@ -242,6 +244,8 @@ fn run() -> Result<(), String> {
                 } => {
                     last_input = now;
                     swallow_text = false;
+                    // In AutoMode every key sets the stop flag C64 aborts on.
+                    let typed_by_ghost = ghost_running;
                     if let Some(session) = guest_run.take() {
                         ghost_running = false;
                         ghost_post = false;
@@ -261,7 +265,6 @@ fn run() -> Result<(), String> {
                         ghost_active = false;
                         ghost_post = false;
                         ghost_pause_until = None;
-                        activity_deadline = None;
                         launching = None;
                         planner.reset();
                         input.clear();
@@ -298,6 +301,26 @@ fn run() -> Result<(), String> {
                         }
                         continue;
                     }
+                    // Output that polls the keyboard (POST, TYPE, apt, ...).
+                    if machine.listening.is_some() && !is_modifier(key) {
+                        let escape = key == Keycode::Escape;
+                        let ctrl_c = key == Keycode::C
+                            && keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+                            && machine.toggles.get("BREAK") != Some(&false);
+                        let listening = machine.listening;
+                        let escape =
+                            escape || (typed_by_ghost && listening == Some(Interrupt::C64));
+                        if machine.interrupt_key(escape, escape || ctrl_c || key == Keycode::Q) {
+                            swallow_text = true;
+                            // apt only notes the key and finishes its delay.
+                            if listening != Some(Interrupt::Apt) {
+                                boot_key_wait = false;
+                                page_wait = false;
+                                next_action = now;
+                            }
+                            continue;
+                        }
+                    }
                     // cmatrix: any key ends the animation.
                     let waiting = machine.queue.len();
                     machine.queue.retain(|a| !matches!(a, Action::Cmatrix(_)));
@@ -316,6 +339,7 @@ fn run() -> Result<(), String> {
                             Keycode::Return | Keycode::KpEnter => {
                                 let command = std::mem::take(&mut prompt.command);
                                 if prompt.submit(&mut machine.screen, &settings.password) {
+                                    log(&machine, options.config.as_deref(), &command);
                                     machine.command(&command);
                                     history_pos = machine.history.len();
                                 }
@@ -334,6 +358,7 @@ fn run() -> Result<(), String> {
                         && machine.toggles.get("BREAK") != Some(&false)
                     {
                         machine.queue.clear();
+                        machine.listen(None);
                         machine.pending = None;
                         machine.screen.writeln("^C");
                         input.clear();
@@ -342,12 +367,8 @@ fn run() -> Result<(), String> {
                     }
                     if machine.activity != Activity::Shell {
                         let k = key_to_activity(key);
-                        if activity.key(machine.activity, k) {
-                            let saver = machine.activity == Activity::Saver;
-                            machine.activity = Activity::Shell;
-                            if !saver {
-                                machine.screen.clear();
-                            }
+                        if !is_modifier(key) && activity.key(machine.activity, k) {
+                            end_activity(&mut machine);
                             swallow_text = true;
                         }
                         continue;
@@ -381,7 +402,7 @@ fn run() -> Result<(), String> {
                                     exit_prompt =
                                         Some(ExitPrompt::start(&mut machine.screen, command));
                                 } else {
-                                    submit(&mut machine, &mut input);
+                                    submit(&mut machine, &mut input, options.config.as_deref());
                                 }
                                 history_pos = machine.history.len();
                             }
@@ -438,7 +459,7 @@ fn run() -> Result<(), String> {
                             let key = text.chars().next().unwrap_or(' ').to_ascii_uppercase();
                             if "ARI".contains(key) {
                                 input = key.to_string();
-                                submit(&mut machine, &mut input);
+                                submit(&mut machine, &mut input, options.config.as_deref());
                             }
                         } else {
                             input.extend(text.chars().filter(|c| !c.is_control()));
@@ -490,7 +511,8 @@ fn run() -> Result<(), String> {
         if let Desktop::Windows(w) = &mut desktop {
             match w.update(now, &machine.fs) {
                 Some(Outcome::Click) => {
-                    if let (true, Some(a)) = (machine.sound, &audio) {
+                    let audible = machine.sound && machine.playable(Effect::Win95Disk);
+                    if let (true, Some(a)) = (audible, &audio) {
                         a.click();
                     }
                 }
@@ -521,6 +543,11 @@ fn run() -> Result<(), String> {
             }
         }
         if now >= next_action && machine.activity == Activity::Shell && boot_menu.is_none() {
+            // readkey(timeout:) ran out on TYPE's page prompt, which quits.
+            if page_wait && boot_key_wait {
+                machine.interrupt_key(true, true);
+            }
+            page_wait = false;
             boot_key_wait = false;
             // Execute runs of immediate drawing actions atomically; only explicit
             // delays yield.
@@ -550,6 +577,21 @@ fn run() -> Result<(), String> {
                         boot_key_wait = true;
                         // None: until a key, which resets next_action.
                         next_action = now + Duration::from_millis(ms.unwrap_or(1 << 40));
+                        break;
+                    }
+                    Action::Listen(kind) => machine.listen(kind),
+                    Action::CheckKey => machine.check_key(),
+                    Action::PageWait => {
+                        boot_key_wait = true;
+                        page_wait = true;
+                        // cmdType 0x1000bab5b: with autorun on the prompt waits
+                        // max(5, AutoTypeStart) seconds, else for ever.
+                        let secs = if machine.ghost {
+                            settings.auto_type_start.clamp(5, 1 << 30)
+                        } else {
+                            1 << 30
+                        };
+                        next_action = now + Duration::from_secs(secs);
                         break;
                     }
                     Action::Cmatrix(mut matrix) => {
@@ -631,21 +673,38 @@ fn run() -> Result<(), String> {
             activity = Activities::new();
             activity.reseed(start.elapsed().as_nanos() as u64);
             activity.warp = machine.warp;
-            if machine.activity == Activity::Saver {
-                activity.start_saver(&machine.screen);
+            // With autorun on, a program the user started leaves after
+            // max(5, AutoTypeStart) seconds at its key waits.
+            activity.set_unattended(
+                machine.auto_mode,
+                machine
+                    .ghost
+                    .then(|| settings.auto_type_start.clamp(5, 1 << 30)),
+            );
+            if matches!(machine.activity, Activity::Saver | Activity::Crash) {
+                activity.start_on(machine.activity, &machine.screen);
             }
             old_activity = machine.activity;
         }
         if machine.activity != Activity::Shell {
             activity.tick(machine.activity);
+            let effect = match machine.activity {
+                Activity::Landmark => Some(Effect::Landmark),
+                Activity::Turbo => Some(Effect::TurboPascal),
+                Activity::Tetris => Some(Effect::Faketris),
+                Activity::Invaders => Some(Effect::FakeInvaders),
+                _ => None,
+            };
+            let audible = machine.sound
+                && settings.system_sound(Mode::Dos)
+                && effect.map_or(true, |e| machine.playable(e));
             for (hz, ms) in activity.take_sounds() {
-                if let Some(a) = audio.as_ref().filter(|_| machine.sound) {
+                if let Some(a) = audio.as_ref().filter(|_| audible) {
                     a.tone(hz, ms);
                 }
             }
             if activity.done {
-                machine.activity = Activity::Shell;
-                machine.screen.clear();
+                end_activity(&mut machine);
             }
         }
         let ready = machine.queue.is_empty()
@@ -707,11 +766,7 @@ fn run() -> Result<(), String> {
                     };
                     if machine.activity != Activity::Shell {
                         if activity.key(machine.activity, key) {
-                            let saver = machine.activity == Activity::Saver;
-                            machine.activity = Activity::Shell;
-                            if !saver {
-                                machine.screen.clear();
-                            }
+                            end_activity(&mut machine);
                         }
                     } else if matches!(machine.mode, Mode::Windows | Mode::Atari) {
                         let code = match key {
@@ -742,20 +797,12 @@ fn run() -> Result<(), String> {
                     break 'app;
                 } else {
                     input = command;
-                    submit(&mut machine, &mut input);
+                    submit(&mut machine, &mut input, options.config.as_deref());
                     script_wait = now + Duration::from_millis(100);
                 }
             } else if now.duration_since(last_script) > Duration::from_millis(250) {
                 break 'app;
             }
-        }
-        // GUESS: how long an activity started by a DOS case (landmark, defrag, ...)
-        // runs under AutoMode is not recovered.
-        if ghost_running && activity_deadline.is_some_and(|deadline| now >= deadline) {
-            activity_deadline = None;
-            machine.activity = Activity::Shell;
-            machine.screen.clear();
-            ghost_post = true;
         }
         let ready = machine.queue.is_empty() && machine.activity == Activity::Shell;
         if let Some(session) = guest_run.as_mut() {
@@ -776,7 +823,6 @@ fn run() -> Result<(), String> {
         } else if !scripted
             && machine.ghost
             && ready
-            && activity_deadline.is_none()
             && !matches!(machine.mode, Mode::Windows | Mode::Atari)
             && machine.pending.is_none()
             && (ghost_running
@@ -837,15 +883,9 @@ fn run() -> Result<(), String> {
                                     guest_run = Some(director.launch(g));
                                 } else {
                                     machine.ghost_command(&typer.command);
+                                    // A full screen program ends by itself;
+                                    // AutoDelay follows once the shell is back.
                                     ghost_post = true;
-                                    if machine
-                                        .queue
-                                        .iter()
-                                        .any(|a| matches!(a, Action::SetActivity(_)))
-                                    {
-                                        // GUESS: see the activity note above.
-                                        activity_deadline = Some(now + Duration::from_secs(12));
-                                    }
                                 }
                                 input.clear();
                             }
@@ -1056,11 +1096,48 @@ impl Desktop {
     }
 }
 
-fn submit(machine: &mut Machine, input: &mut String) {
+/// Return from a full screen program.
+fn end_activity(machine: &mut Machine) {
+    let ended = std::mem::replace(&mut machine.activity, Activity::Shell);
+    match ended {
+        // The saver draws over a copy of the screen.
+        Activity::Saver => {}
+        // cmdCrash 0x1000c194a: the machine boots again.
+        Activity::Crash => machine.boot(Mode::Dos),
+        _ => machine.screen.clear(),
+    }
+}
+/// Keys which never reach the original's keyboard queue by themselves.
+fn is_modifier(key: Keycode) -> bool {
+    matches!(
+        key,
+        Keycode::LShift
+            | Keycode::RShift
+            | Keycode::LCtrl
+            | Keycode::RCtrl
+            | Keycode::LAlt
+            | Keycode::RAlt
+            | Keycode::LGui
+            | Keycode::RGui
+    )
+}
+/// mainLoop 0x1000b35b3: with LOG on, each command typed at the DOS prompt is
+/// recorded. Automated runs have no settings file and record nothing.
+fn log(machine: &Machine, config: Option<&Path>, command: &str) {
+    let on = machine.toggles.get("LOG") == Some(&true);
+    if let (true, Mode::Dos, None, Some(config)) = (on, machine.mode, &machine.pending, config) {
+        let time = clock::now().log_stamp();
+        if let Err(e) = settings::log_command(config, &time, command) {
+            eprintln!("Command log: {e}");
+        }
+    }
+}
+fn submit(machine: &mut Machine, input: &mut String, config: Option<&Path>) {
     let prompt = machine.prompt();
     machine.screen.write(&prompt);
     machine.screen.writeln(&echo(machine, input));
     let command = std::mem::take(input);
+    log(machine, config, &command);
     machine.command(&command);
 }
 /// cmdPentagon reads its password masked.

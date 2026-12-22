@@ -18,6 +18,13 @@ const TICK_MS: f64 = 1000.0 / 60.0;
 const STEPS_PER_TICK: usize = 8;
 const WAIT_KEY: u64 = u64::MAX;
 
+/// Frontend ticks in `secs` seconds.
+fn ticks(secs: u64) -> u64 {
+    secs.saturating_mul(60)
+}
+/// cmdLandmark(autoMode: true) returns this long after it starts (0x1000c27fc).
+const LANDMARK_AUTO_SECS: u64 = 5;
+
 pub type Tones = Vec<(f32, u64)>;
 
 /// Small xorshift generator standing in for Swift's `SystemRandomNumberGenerator`.
@@ -230,7 +237,9 @@ fn defrag_bar(s: &mut Screen, message: &str) {
     put(s, 1, 25, &format!(" {message:<62}Microsoft Defrag "), 12, 0);
 }
 
-fn defrag_steps(mut disk: Vec<u8>, warp: u8) -> Vec<Step> {
+/// `end` is what follows completion: cmdDefrag(autoMode: true) shows the result
+/// for 2.5 s and returns (0x1000602d0); otherwise it waits for a key.
+fn defrag_steps(mut disk: Vec<u8>, warp: u8, auto: bool) -> Vec<Step> {
     let mut r = Recorder::new();
     let mut elapsed = std::time::Duration::ZERO;
     let mut wait = |r: &mut Recorder, ms| {
@@ -266,6 +275,11 @@ fn defrag_steps(mut disk: Vec<u8>, warp: u8) -> Vec<Step> {
         percent = (moves * 100 / 50).min(100);
     }
     defrag_status(&mut r.s, 0, 100, seconds);
+    if auto {
+        defrag_bar(&mut r.s, "Complete.");
+        r.delay(2500);
+        return r.steps;
+    }
     put(
         &mut r.s,
         1,
@@ -281,13 +295,25 @@ fn defrag_steps(mut disk: Vec<u8>, warp: u8) -> Vec<Step> {
 pub struct Defrag {
     pub player: Player,
     cancelled: bool,
+    /// Ticks left at "Press any key", with autorun on.
+    patience: Option<u64>,
 }
 impl Defrag {
-    fn new(warp: u8) -> Self {
+    fn new(warp: u8, auto: bool, idle: Option<u64>) -> Self {
         Self {
-            player: Player::new(defrag_steps(defrag_disk(&mut Rng::new()), warp), warp),
+            player: Player::new(defrag_steps(defrag_disk(&mut Rng::new()), warp, auto), warp),
             cancelled: false,
+            patience: idle.map(ticks),
         }
+    }
+    fn tick(&mut self, tones: &mut Tones) -> bool {
+        if self.player.waiting_for_key() {
+            if let Some(left) = &mut self.patience {
+                *left = left.saturating_sub(1);
+                return *left == 0;
+            }
+        }
+        self.player.tick(tones)
     }
     /// Any key stops the run; after completion any key leaves.
     fn key(&mut self) -> bool {
@@ -789,10 +815,15 @@ pub struct Landmark {
     wait: f64,
     warp: u8,
     rng: Rng,
+    /// Ticks without a key after which the program goes on by itself.
+    idle: Option<u64>,
+    idled: u64,
+    /// Ticks left of an AutoMode run, whatever is pressed.
+    remaining: Option<u64>,
 }
 impl Landmark {
-    fn new(warp: u8) -> Self {
-        Self {
+    fn new(warp: u8, auto: bool, idle: Option<u64>) -> Self {
+        let mut landmark = Self {
             screen: landmark_title(),
             title: true,
             cpu: 850.0,
@@ -803,7 +834,20 @@ impl Landmark {
             wait: 0.0,
             warp,
             rng: Rng::new(),
+            idle: idle.map(ticks),
+            idled: 0,
+            remaining: auto.then(|| ticks(LANDMARK_AUTO_SECS)),
+        };
+        // AutoMode skips the title screen (0x1000c1ec4).
+        if auto {
+            landmark.start();
         }
+        landmark
+    }
+    fn start(&mut self) {
+        self.title = false;
+        self.draw_main();
+        self.wait = 0.0;
     }
     fn scale_color(&self) -> u8 {
         if self.scale == 6.0 {
@@ -900,15 +944,7 @@ impl Landmark {
     }
     /// One pass of the main loop: redraw the clock and the three results.
     fn results(&mut self) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let clock = format!(
-            "{:02}:{:02}:{:02}",
-            now / 3600 % 24,
-            now / 60 % 60,
-            now % 60
-        );
+        let clock = crate::clock::now().time();
         put(&mut self.screen, 69, 1, &clock, 7, 0);
         let color = self.scale_color();
         // Bar length in cells, `None` below the start of the scale; 61 means off the scale.
@@ -953,10 +989,9 @@ impl Landmark {
     }
     /// Returns true when the program ends.
     fn key(&mut self, key: BenchKey) -> bool {
+        self.idled = 0;
         if self.title {
-            self.title = false;
-            self.draw_main();
-            self.wait = 0.0;
+            self.start();
             return false;
         }
         let redraw = match key {
@@ -1021,13 +1056,29 @@ impl Landmark {
         }
         false
     }
-    fn tick(&mut self, tones: &mut Tones) {
+    /// Returns true when the program ends by itself.
+    fn tick(&mut self, tones: &mut Tones) -> bool {
+        if let Some(left) = &mut self.remaining {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                return true;
+            }
+        }
+        self.idled += 1;
+        let timed_out = self.idle.is_some_and(|limit| self.idled >= limit);
         if self.title {
-            return;
+            if timed_out {
+                self.start();
+                self.idled = 0;
+            }
+            return false;
+        }
+        if timed_out {
+            return true;
         }
         self.wait -= TICK_MS;
         if self.wait > 0.0 {
-            return;
+            return false;
         }
         self.results();
         tones.push((2000.0, 1));
@@ -1038,6 +1089,63 @@ impl Landmark {
             f64::from(10 - self.warp) / 9.0 * 100.0
         };
         self.wait = (self.wait + sleep).max(0.0);
+        false
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Crash, cmdCrash 0x1000c15e0
+
+/// The screen stores CP437 bytes (0x1000c17cb).
+fn cp437(byte: u8) -> char {
+    const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+    match byte {
+        0x7f => '⌂',
+        0x80.. => HIGH.chars().nth(usize::from(byte - 0x80)).unwrap_or(' '),
+        _ => char::from(byte),
+    }
+}
+
+/// Random cells, one every mydelay(1), then a wait for a key of 500 x mydelay(10),
+/// after which the caller boots again. Any key ends it.
+pub struct Crash {
+    pub screen: Screen,
+    rng: Rng,
+    drawn: u32,
+    waited: u32,
+    budget: f64,
+    warp: u8,
+}
+impl Crash {
+    const STEPS: u32 = 500;
+    fn tick(&mut self) -> bool {
+        self.budget += TICK_MS;
+        loop {
+            let drawing = self.drawn < Self::STEPS;
+            let ms = if drawing { 1 } else { 10 };
+            let ms = scaled_delay(ms, self.warp).as_secs_f64() * 1000.0;
+            if ms > self.budget {
+                return false;
+            }
+            self.budget -= ms;
+            if drawing {
+                // 0x1000c166f..0x1000c17eb: column 0..79, row 0..24, character
+                // 32..232 and an attribute byte.
+                let (x, y) = (self.rng.below(79) as usize, self.rng.below(24) as usize);
+                let ch = cp437(32 + self.rng.below(200) as u8);
+                let attr = self.rng.below(256) as u8;
+                if x < self.screen.cols && y < self.screen.rows {
+                    let cell = &mut self.screen.cells[y * self.screen.cols + x];
+                    (cell.ch, cell.fg, cell.bg) = (ch, attr & 15, attr >> 4 & 7);
+                }
+                self.drawn += 1;
+            } else {
+                self.waited += 1;
+                if self.waited >= Self::STEPS {
+                    return true;
+                }
+            }
+        }
     }
 }
 
@@ -1047,40 +1155,50 @@ pub enum Program {
     Defrag(Defrag),
     Turbo(Player),
     Landmark(Box<Landmark>),
+    Crash(Box<Crash>),
 }
 impl Program {
-    pub fn defrag(warp: u8) -> Self {
-        Self::Defrag(Defrag::new(warp))
+    pub fn defrag(warp: u8, auto: bool, idle: Option<u64>) -> Self {
+        Self::Defrag(Defrag::new(warp, auto, idle))
+    }
+    pub fn crash(screen: &Screen, warp: u8) -> Self {
+        Self::Crash(Box::new(Crash {
+            screen: screen.clone(),
+            rng: Rng::new(),
+            drawn: 0,
+            waited: 0,
+            budget: 0.0,
+            warp,
+        }))
     }
     pub fn turbo(warp: u8) -> Self {
         Self::Turbo(Player::new(tp_steps(&mut Rng::new()), warp))
     }
-    pub fn landmark(warp: u8) -> Self {
-        Self::Landmark(Box::new(Landmark::new(warp)))
+    pub fn landmark(warp: u8, auto: bool, idle: Option<u64>) -> Self {
+        Self::Landmark(Box::new(Landmark::new(warp, auto, idle)))
     }
     pub fn screen(&self) -> &Screen {
         match self {
             Self::Defrag(d) => &d.player.screen,
             Self::Turbo(p) => &p.screen,
             Self::Landmark(l) => &l.screen,
+            Self::Crash(c) => &c.screen,
         }
     }
     /// Advance one frontend tick. Returns true once the program has ended.
     pub fn tick(&mut self, tones: &mut Tones) -> bool {
         match self {
-            Self::Defrag(d) => d.player.tick(tones),
+            Self::Defrag(d) => d.tick(tones),
             Self::Turbo(p) => p.tick(tones),
-            Self::Landmark(l) => {
-                l.tick(tones);
-                false
-            }
+            Self::Landmark(l) => l.tick(tones),
+            Self::Crash(c) => c.tick(),
         }
     }
     /// Returns true when the key ends the program.
     pub fn key(&mut self, key: BenchKey) -> bool {
         match self {
             Self::Defrag(d) => d.key(),
-            Self::Turbo(_) => true,
+            Self::Turbo(_) | Self::Crash(_) => true,
             Self::Landmark(l) => l.key(key),
         }
     }
@@ -1103,8 +1221,9 @@ mod tests {
         let bad = disk.iter().filter(|&&c| c == BAD).count();
         assert!((2..=6).contains(&bad));
         let mut defrag = Defrag {
-            player: Player::new(defrag_steps(disk, 9), 9),
+            player: Player::new(defrag_steps(disk, 9, false), 9),
             cancelled: false,
+            patience: None,
         };
         assert!(!run(&mut defrag.player, 100));
         assert!(defrag.player.waiting_for_key());
@@ -1115,7 +1234,7 @@ mod tests {
     }
     #[test]
     fn defrag_first_screen_and_cancel() {
-        let mut defrag = Defrag::new(5);
+        let mut defrag = Defrag::new(5, false, None);
         let mut tones = Vec::new();
         defrag.player.tick(&mut tones);
         let s = &defrag.player.screen;
@@ -1156,8 +1275,36 @@ mod tests {
         assert_eq!((s.cells[24 * 80 + 20].fg, s.cells[24 * 80 + 20].bg), (0, 7));
     }
     #[test]
+    fn unattended_programs_end_by_themselves() {
+        let mut tones = Vec::new();
+        let mut l = Landmark::new(9, true, None);
+        assert!(row(&l.screen, 6).contains("MHz AT"));
+        assert!((0..299).all(|_| !l.tick(&mut tones)));
+        assert!(l.tick(&mut tones));
+        // With autorun on the title times out, then the idle main screen.
+        let mut l = Landmark::new(9, false, Some(5));
+        assert!((0..300).all(|_| !l.tick(&mut tones)));
+        assert!(!l.title);
+        assert!((0..299).all(|_| !l.tick(&mut tones)));
+        assert!(l.tick(&mut tones));
+        let mut d = Defrag::new(9, true, None);
+        assert!((0..200).any(|_| d.tick(&mut tones)));
+        let mut d = Defrag::new(9, false, Some(5));
+        assert!((0..600).any(|_| d.tick(&mut tones)));
+    }
+    #[test]
+    fn crash_scribbles_over_the_screen_then_ends() {
+        let mut p = Program::crash(&Screen::new(80, 25), 5);
+        let mut tones = Vec::new();
+        // 500 cells at 1 ms, then 500 waits of 5 ms at warp 5.
+        assert!((0..170).all(|_| !p.tick(&mut tones)));
+        assert!(p.screen().cells.iter().any(|c| c.ch != ' '));
+        assert!((0..20).any(|_| p.tick(&mut tones)));
+        assert!(p.key(BenchKey::Other));
+    }
+    #[test]
     fn landmark_main_screen_and_keys() {
-        let mut l = Landmark::new(5);
+        let mut l = Landmark::new(5, false, None);
         assert!(!l.key(BenchKey::Other));
         l.tick(&mut Vec::new());
         assert!(row(&l.screen, 6).contains("║    850 MHz AT with a  2125 MHz 80287."));

@@ -1,6 +1,7 @@
 //! DOS commands whose output was recovered by emulating the original handlers.
-use super::{Action, Machine, Mode, Pending};
+use super::{Action, Interrupt, Machine, Mode, Pending};
 use crate::ghost::{AUTO_DELAY_SECS, IDLE_START_SECS};
+use crate::settings::Effect;
 use crate::vfs;
 
 /// Length of floppy_calibrate_short.wav; cmdDriveA waits for the recording.
@@ -104,8 +105,8 @@ impl Machine {
 
     /// cmdDriveA 0x1000b63f0, one pass of its retry loop.
     pub(super) fn cmd_drive_a(&mut self) {
-        self.queue
-            .push_back(Action::Sound("floppy_calibrate_short".into()));
+        let seek = Action::Sound("floppy_calibrate_short".into());
+        self.effect(Effect::DriveA, seek);
         self.delay(DRIVE_SEEK_MS);
         self.line("");
         self.line("Not ready reading drive A");
@@ -131,9 +132,9 @@ impl Machine {
         self.type_slowly("OK");
         self.delay(500);
         self.type_slowly("ATDT 0,0015552318374");
-        self.queue.push_back(Action::Sound("modem_dial".into()));
-        self.queue
-            .push_back(Action::QueueSound("modem_connect".into()));
+        self.effect(Effect::Modem, Action::Sound("modem_dial".into()));
+        let connect = Action::QueueSound("modem_connect".into());
+        self.effect(Effect::Modem, connect);
         self.delay(1000 * AUTO_DELAY_SECS);
         self.line("");
         self.type_slowly("Wait while initializing logon procedure.......");
@@ -164,6 +165,7 @@ impl Machine {
 
 /// cmdType writes a prompt after every 23 lines.
 const TYPE_PAGE: usize = 23;
+pub(super) const PAGE_PROMPT: &str = "Press any key to continue . . .";
 
 impl Machine {
     /// cmdCopy 0x1000bd440 and cmdMove 0x1000bdc80: a line and 100 ms for each
@@ -174,35 +176,113 @@ impl Machine {
             self.line("");
             return;
         }
-        let src = vfs::normalize(&self.cwd, &args[0]);
-        let dst = vfs::normalize(&self.cwd, &args[1]);
-        let (dir, items) = self.fs.list(&self.cwd, &args[0]);
+        let (dir, pattern) = vfs::split(&vfs::normalize(&self.cwd, &args[0]));
+        // The original joins a relative destination to the current directory
+        // and takes one with a backslash as typed; here both are resolved.
+        let destination = vfs::normalize(&self.cwd, &args[1]);
+        let names: Vec<String> = self
+            .fs
+            .directories
+            .get(&dir)
+            .map_or_else(Vec::new, |files| {
+                files
+                    .iter()
+                    .filter(|f| !f.directory && vfs::matches(&pattern, &f.full_name()))
+                    .map(|f| f.full_name())
+                    .collect()
+            });
+        let done = if moving { "moved" } else { "copied" };
+        if names.is_empty() {
+            self.line(format!("File not found - {}", args[0]));
+        }
         let join = |dir: &str, name: &str| format!("{}\\{name}", dir.trim_end_matches('\\'));
         let mut count = 0;
-        for f in items.into_iter().filter(|f| !f.directory) {
-            let source = if src.contains('*') || src.contains('?') {
-                join(&dir, &f.full_name())
-            } else {
-                src.clone()
-            };
-            // The original treats the destination as a directory; the port also
-            // takes a file name.
-            let target = if self.fs.directories.contains_key(&dst) {
-                join(&dst, &f.full_name())
-            } else {
-                dst.clone()
-            };
-            if self.fs.copy(&source, &dst, moving) {
-                self.line(format!("{source} => {target} [OK]"));
+        for name in names {
+            let source = join(&dir, &name);
+            if self.fs.copy(&source, &destination, moving) {
+                self.line(format!("{source} => {} [OK]", join(&destination, &name)));
                 self.delay(100);
                 count += 1;
             }
         }
-        let done = if moving { "moved" } else { "copied" };
-        if count == 0 {
-            self.line(format!("File not found - {}", args[0]));
-        }
         self.line(format!("        {count} file(s) {done}"));
+        self.line("");
+    }
+
+    /// cmdDir 0x1000b7760: /P pages, /W prints five names to a line and other
+    /// switches are ignored; the last other argument is the path.
+    pub(super) fn cmd_dir(&mut self, args: &[String]) {
+        let (mut paging, mut wide, mut target) = (false, false, "*.*");
+        for arg in args {
+            match arg.to_uppercase().as_str() {
+                "/P" => paging = true,
+                "/W" => wide = true,
+                _ if arg.starts_with('/') => {}
+                _ => target = arg,
+            }
+        }
+        let (path, files) = self.fs.list(&self.cwd, target);
+        self.line("");
+        self.line(format!(" Volume in drive C is {}", self.volume));
+        self.line(format!(" Volume Serial Number is {}", self.serial));
+        self.line(format!(" Directory of {path}"));
+        self.line("");
+        if files.is_empty() {
+            self.line("File not found");
+            self.line("");
+            return;
+        }
+        let (mut count, mut directories, mut bytes) = (0, 0, 0);
+        // The page counter starts at 3 for the heading.
+        let (mut rows, mut column) = (3, 0);
+        for f in files {
+            let name = f.full_name();
+            if wide && (name == "." || name == "..") {
+                continue;
+            }
+            if f.directory {
+                directories += 1;
+            } else {
+                count += 1;
+                bytes += f.size;
+            }
+            if wide {
+                let name = if f.directory {
+                    format!("[{name}]")
+                } else {
+                    name
+                };
+                self.write(&format!("{name:<16.16}"));
+                column += 1;
+                if column < 5 {
+                    continue;
+                }
+                column = 0;
+                self.line("");
+                rows += 1;
+            } else {
+                self.line(f.listing());
+                rows += 1;
+                self.delay(50);
+            }
+            if paging && rows >= 22 {
+                self.write(PAGE_PROMPT);
+                self.queue.push_back(Action::PageWait);
+                self.write(&format!("\r{:w$}\r", "", w = PAGE_PROMPT.len()));
+                rows = 0;
+            }
+        }
+        if column > 0 {
+            self.line("");
+        }
+        self.line(format!(
+            "        {count} file(s)    {:>14} bytes",
+            grouped(bytes)
+        ));
+        self.line(format!(
+            "        {directories} dir(s)     {:>14} bytes free",
+            grouped(1_273_356_288)
+        ));
         self.line("");
     }
 
@@ -237,15 +317,16 @@ impl Machine {
             Some((true, _)) => self.line(format!("Access denied - {arg}")),
             Some((false, name)) => match self.reference.file_contents.get(&name).cloned() {
                 Some(text) => {
+                    self.queue.push_back(Action::Listen(Some(Interrupt::Pager)));
                     for (i, row) in text.lines().enumerate() {
                         self.line(row);
                         if (i + 1) % TYPE_PAGE == 0 {
-                            let prompt = "Press any key to continue . . .";
-                            self.write(prompt);
-                            self.queue.push_back(Action::KeyWait(None));
-                            self.write(&format!("\r{:w$}\r", "", w = prompt.len()));
+                            self.write(PAGE_PROMPT);
+                            self.queue.push_back(Action::PageWait);
+                            self.write(&format!("\r{:w$}\r", "", w = PAGE_PROMPT.len()));
                         }
                     }
+                    self.queue.push_back(Action::Listen(None));
                 }
                 None => self.line("File has no readable content."),
             },
@@ -253,4 +334,17 @@ impl Machine {
         }
         self.line("");
     }
+}
+
+/// formatNumber: digits in groups of three.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }

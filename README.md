@@ -97,8 +97,10 @@ Password=          # asked for by EXIT; stored as plain text
 (The `#` notes are for this page; put comments on their own lines in the file.)
 Also read: `SoundDOS`, `SoundAta`, `SoundQL`, `SoundWin`, `AutoMix` (0..4) and
 `AutoLinux`, `AutoWin95`, `AutoC64`, `AutoAtari`, `AutoQL` (`Off`, `Rare`,
-`Normal`, `Often`). `Log` and `LockOnExit` are accepted but do nothing; the
-rewrite never locks the machine. The password is not a security measure.
+`Normal`, `Often`), and one switch per DOS sound (`SfxDosModem=OFF` and so on;
+`/c` writes them all). `Log=ON` appends each command typed at the DOS prompt to
+`fdos.log` beside the settings file. `LockOnExit` is accepted but does nothing;
+the rewrite never locks the machine. The password is not a security measure.
 
 ## Windows
 
@@ -130,13 +132,11 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
 
 - QL Easel and Abacus are not drawn, and the Windows 95 and Atari guest demos
   only pause instead of replaying pointer movement.
-- Programs started by ghost typing are cut off after a guessed 12 seconds.
-- `TYPE`'s pager does not quit on `q`, and a key press does not abort
-  `apt install` or `journalctl`.
 - Some layouts, timings and desktop details are approximations. Guesses are
   marked in the source. Random sequences differ from the original's.
-- No settings window, tray icon, global idle detection, installer, command log
-  or single-sound switches.
+- No settings window, tray icon, global idle detection or installer.
+- The Atari and QL sound switches are kept in the settings file, but those
+  sounds are not played.
 - The original draws a decorative CRT monitor in its welcome and About windows;
   neither window exists here. No CRT filter on the simulated screen was found.
 

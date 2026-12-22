@@ -42,6 +42,11 @@ pub struct Activities {
     /// Set when the running activity ends by itself.
     pub done: bool,
     program: Option<Program>,
+    /// Typed by AutoMode (or "ft auto").
+    auto: bool,
+    /// Seconds after which a program the user started gives up waiting, with
+    /// autorun on.
+    idle: Option<u64>,
 }
 impl Default for Activities {
     fn default() -> Self {
@@ -63,12 +68,21 @@ impl Activities {
             tones: Vec::new(),
             done: false,
             program: None,
+            auto: false,
+            idle: None,
         }
+    }
+    /// Select the unattended paths; call before the program's first step.
+    pub fn set_unattended(&mut self, auto: bool, idle: Option<u64>) {
+        self.auto = auto;
+        self.idle = idle.filter(|_| !auto);
+        self.tetris.set_unattended(auto, self.idle, self.warp);
     }
     /// Start the games from a different random sequence.
     pub fn reseed(&mut self, seed: u64) {
         self.invaders = Invaders::new(seed);
         self.tetris = Faketris::new(seed);
+        self.tetris.set_unattended(self.auto, self.idle, self.warp);
     }
     /// Tones requested by the games since the last call.
     pub fn take_sounds(&mut self) -> Vec<(f32, u64)> {
@@ -86,18 +100,23 @@ impl Activities {
     fn program(&mut self, activity: Activity) -> Option<&mut Program> {
         if self.program.is_none() {
             self.program = match activity {
-                Activity::Defrag => Some(Program::defrag(self.warp)),
+                Activity::Defrag => Some(Program::defrag(self.warp, self.auto, self.idle)),
                 Activity::Turbo => Some(Program::turbo(self.warp)),
-                Activity::Landmark => Some(Program::landmark(self.warp)),
+                Activity::Landmark => Some(Program::landmark(self.warp, self.auto, self.idle)),
                 _ => None,
             };
         }
         self.program.as_mut()
     }
-    pub fn start_saver(&mut self, screen: &Screen) {
+    /// The saver and the crash draw over what is on the screen.
+    pub fn start_on(&mut self, activity: Activity, screen: &Screen) {
         let mut snapshot = screen.clone();
         snapshot.cursor = false;
-        self.saver_screen = Some(snapshot);
+        match activity {
+            Activity::Saver => self.saver_screen = Some(snapshot),
+            Activity::Crash => self.program = Some(Program::crash(&snapshot, self.warp)),
+            _ => {}
+        }
     }
     fn saver_cell(&mut self, (x, y): (i32, i32), ch: char, fg: u8) {
         if let Some(s) = &mut self.saver_screen {
@@ -119,15 +138,8 @@ impl Activities {
         if matches!(key, Key::Escape) {
             return true;
         }
-        match activity {
-            Activity::Saver => {
-                // cmdRunsaver exits on any queued key, not just escape.
-                return true;
-            }
-            Activity::Crash => return matches!(key, Key::Enter | Key::Space),
-            _ => {}
-        }
-        false
+        // cmdRunsaver exits on any queued key, not just escape.
+        activity == Activity::Saver
     }
     pub fn key_up(&mut self, key: Key) {
         self.invaders.key_up(key);
@@ -172,7 +184,10 @@ impl Activities {
                 self.trail.pop_back();
                 self.saver_cell((x, y), 'O', 15);
             }
-            Activity::Tetris => self.tetris.tick(),
+            Activity::Tetris => {
+                self.tetris.tick();
+                self.done |= self.tetris.finished;
+            }
             Activity::Invaders => self.done = self.invaders.tick(),
             _ => {}
         }
@@ -180,12 +195,11 @@ impl Activities {
     pub fn render(&self, activity: Activity, frame: &mut Frame, font: &Font) {
         frame.clear(PALETTE[1]);
         match activity {
-            Activity::Landmark | Activity::Defrag | Activity::Turbo => {
+            Activity::Landmark | Activity::Defrag | Activity::Turbo | Activity::Crash => {
                 if let Some(program) = &self.program {
                     frame.screen(font, program.screen(), false, false);
                 }
             }
-            Activity::Crash => frame.screen(font, &bluescreen(), false, false),
             Activity::Saver => {
                 if let Some(s) = &self.saver_screen {
                     frame.screen(font, s, false, false);
@@ -228,6 +242,7 @@ fn filled(fg: u8, bg: u8) -> Screen {
     s
 }
 
+/// Windows 95's blue screen (the DOS CRASH command does not show it).
 /// w95Bluescreen, 0x100096400: fg15/bg1 clear, " Windows " caption (fg1 on bg7) at row 8, then the
 /// recovered message lines at rows 10,11,13,14,15,17 (rows from the table at 0x10018dda0).
 pub fn bluescreen() -> Screen {
@@ -267,7 +282,7 @@ mod tests {
         let mut game = Activities::new();
         let mut screen = Screen::new(80, 25);
         screen.at(10, 10, "KEEP", 3, 0);
-        game.start_saver(&screen);
+        game.start_on(Activity::Saver, &screen);
         game.tick(Activity::Saver);
         game.tick(Activity::Saver);
         assert_eq!(game.trail[0], (1, 1));

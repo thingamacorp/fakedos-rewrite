@@ -1,7 +1,8 @@
 //! Boot sequences recovered by running the original routines in an emulator
 //! and recording their screen, delay and sound calls. Coordinates below are
 //! zero-based (the original goto is one-based).
-use super::{unix_date_string, Action, Machine, Mode};
+use super::{unix_date_string, Action, Interrupt, Machine, Mode};
+use crate::settings::Effect;
 
 /// runBiosPost's memory counter runs to this many K in steps of 256.
 const MEMORY_K: u32 = 32768;
@@ -184,7 +185,8 @@ impl Machine {
 
     /// runBiosPost 0x1000bedf0; bootDOSOnce 0x1000bf6a0 has the same code
     /// inline with a longer pause after the memory test.
-    fn bios_post(&mut self, settle: usize) {
+    fn bios_post(&mut self, settle: usize, keys: Interrupt) {
+        self.queue.push_back(Action::Listen(Some(keys)));
         self.ticks(20);
         self.goto(0, 22);
         self.write("Press DEL to enter SETUP");
@@ -203,23 +205,23 @@ impl Machine {
         }
         for n in (0..=MEMORY_K).step_by(256) {
             self.clear_row(6, &format!("Memory Test : {n}K"));
-            self.queue.push_back(Action::Click);
+            self.effect(Effect::MemoryTest, Action::Click);
             self.delay(30);
         }
         self.clear_row(6, &format!("Memory Test : {MEMORY_K}K OK"));
         self.ticks(settle);
         // POST beep, then the floppy recording.
-        self.queue.push_back(Action::Tone(900.0, 100));
+        self.effect(Effect::PostBeep, Action::Tone(900.0, 100));
         self.delay(100);
-        self.queue
-            .push_back(Action::Sound("floppy_calibrate_long".into()));
+        let floppy = Action::Sound("floppy_calibrate_long".into());
+        self.effect(Effect::FloppyBoot, floppy);
         self.clear_row(22, "");
         self.clear_row(23, "");
     }
 
     /// bootDOSOnce 0x1000bf6a0.
     pub(super) fn dos_boot(&mut self) {
-        self.bios_post(20);
+        self.bios_post(20, Interrupt::Post);
         self.goto(0, 8);
         self.line("  Award Plug and Play BIOS Ext. v1.0A");
         self.line("  Copyright (C) 1995, Award Software, Inc.");
@@ -236,6 +238,8 @@ impl Machine {
         }
         self.line("Pipelined Burst Cache SRAM");
         self.ticks(10);
+        // The last key test of the POST is behind the delay above (0x1000c0851).
+        self.queue.push_back(Action::Listen(None));
         self.line("Starting Windows 95...");
         self.ticks(20);
         self.queue.push_back(Action::Clear);
@@ -283,7 +287,8 @@ impl Machine {
 
     /// debianBootSequence 0x100055690.
     pub(super) fn linux_boot(&mut self) {
-        self.bios_post(10);
+        self.bios_post(10, Interrupt::LinuxPost);
+        self.queue.push_back(Action::Listen(None));
         self.delay(400);
         self.queue.push_back(Action::Clear);
         self.ticks(10);
@@ -363,7 +368,7 @@ impl Machine {
         for text in MOTD {
             self.line(text);
         }
-        // "EEE MMM dd HH:mm:ss yyyy"; UTC here, the original uses local time.
+        // "EEE MMM dd HH:mm:ss yyyy", local time.
         self.line(format!("Last login: {} on tty1", unix_date_string(false)));
         self.delay(300);
         self.unix_cwd = "/root".into();

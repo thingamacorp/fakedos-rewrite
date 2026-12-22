@@ -1,6 +1,7 @@
 use crate::{
     reference::Reference,
     screen::Screen,
+    settings::Effect,
     vfs::{self, Filesystem},
 };
 use std::{
@@ -14,6 +15,7 @@ mod apt_rows;
 mod boot;
 #[path = "dos_cmds.rs"]
 mod dos_cmds;
+use dos_cmds::PAGE_PROMPT;
 #[path = "linux_cmds.rs"]
 mod linux_cmds;
 pub use linux_cmds::Cmatrix;
@@ -55,6 +57,12 @@ pub enum Action {
     Cursor(bool),
     /// Wait for a key, for at most this many real (not warp-scaled) ms.
     KeyWait(Option<u64>),
+    /// Start or end a window in which keys act on the running output.
+    Listen(Option<Interrupt>),
+    /// A point where the original tests for a queued key.
+    CheckKey,
+    /// cmdType's page prompt: a key goes on; with autorun on it times out.
+    PageWait,
     /// One frame per step; main.rs re-queues it until done or a key arrives.
     Cmatrix(Box<Cmatrix>),
     /// Move the output position, zero-based column and row.
@@ -78,6 +86,26 @@ pub enum Pending {
     DriveA,
 }
 
+/// What a key press does while a command's queued output is running. The
+/// original polls its keyboard queue at these points; elsewhere keys wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interrupt {
+    /// runBiosPost 0x1000bedf0 and its copy in bootDOSOnce: any key skips to the
+    /// DOS banner (0x1000bfbdf).
+    Post,
+    /// debianBootSequence returns at once when runBiosPost does (0x1000556ab).
+    LinuxPost,
+    /// debianJournalctl stops after the current line (0x100057203).
+    Output,
+    /// debianAptInstall tests the queue in its three package loops (0x100059b9a,
+    /// 0x10005a1c3, 0x10005a745).
+    Apt,
+    /// C64Session.checkKeys throws on Escape only (0x100054ce2).
+    C64,
+    /// cmdType's page prompt: q, Escape, Ctrl+C or the timeout quit (0x1000bac38).
+    Pager,
+}
+
 pub fn scaled_delay(ms: u64, warp: u8) -> Duration {
     if warp >= 9 {
         Duration::ZERO
@@ -97,6 +125,14 @@ pub struct Machine {
     pub unix_cwd: String,
     pub unix_files: BTreeMap<String, String>,
     pub queue: VecDeque<Action>,
+    /// Set while the running command polls the keyboard.
+    pub listening: Option<Interrupt>,
+    /// `Settings::muted`.
+    pub muted: u16,
+    key_pending: bool,
+    /// The last command was typed by AutoMode (or asked for a demo), so full
+    /// screen programs take their unattended paths.
+    pub auto_mode: bool,
     pub warp: u8,
     pub pending: Option<Pending>,
     pub exited: bool,
@@ -133,6 +169,10 @@ impl Machine {
             unix_cwd: "/root".into(),
             unix_files,
             queue: VecDeque::new(),
+            listening: None,
+            muted: 0,
+            key_pending: false,
+            auto_mode: false,
             warp: 5,
             pending: None,
             exited: false,
@@ -214,7 +254,60 @@ impl Machine {
             _ => String::new(),
         }
     }
+    /// DOSLogic.playable(_:) 0x1000b26a0.
+    pub fn playable(&self, effect: Effect) -> bool {
+        self.muted & 1 << effect as u16 == 0
+    }
+    /// Queue a sound unless its switch is off.
+    pub fn effect(&mut self, effect: Effect, sound: Action) {
+        if self.playable(effect) {
+            self.queue.push_back(sound);
+        }
+    }
+    /// A key while `listening`; `quit` is q, Escape or Ctrl+C. Returns true if
+    /// the key was used up.
+    pub fn interrupt_key(&mut self, escape: bool, quit: bool) -> bool {
+        let Some(kind) = self.listening else {
+            return false;
+        };
+        match kind {
+            Interrupt::Apt => {
+                self.key_pending = true;
+                return true;
+            }
+            Interrupt::C64 if !escape => return false,
+            Interrupt::Pager if !quit => return false,
+            Interrupt::C64 | Interrupt::Post => crate::guest::return_to_dos(self),
+            Interrupt::LinuxPost => {
+                self.queue.clear();
+                self.unix_cwd = "/root".into();
+                (self.screen.fg, self.screen.bg) = (7, 0);
+                self.screen.cursor = true;
+            }
+            Interrupt::Output => self.queue.clear(),
+            Interrupt::Pager => {
+                // cmdType clears the prompt and ends with an empty line.
+                self.queue.clear();
+                self.write(&format!("\r{:w$}\r", "", w = PAGE_PROMPT.len()));
+                self.line("");
+            }
+        }
+        self.listening = None;
+        true
+    }
+    /// An `Action::Listen` or `Action::CheckKey` reached by the frontend.
+    pub fn listen(&mut self, kind: Option<Interrupt>) {
+        self.listening = kind;
+        self.key_pending = false;
+    }
+    pub fn check_key(&mut self) {
+        if self.key_pending {
+            self.queue.clear();
+            self.listen(None);
+        }
+    }
     pub fn boot(&mut self, mode: Mode) {
+        self.listen(None);
         self.mode = mode;
         self.activity = Activity::Shell;
         self.pending = None;
@@ -236,6 +329,7 @@ impl Machine {
                 self.screen.bg = 1;
                 self.screen.resize(40, 25);
                 self.queue.push_back(Action::Clear);
+                self.queue.push_back(Action::Listen(Some(Interrupt::C64)));
                 if self.replay_trace("c64") {
                     self.c64_return_to_dos();
                 } else {
@@ -294,6 +388,8 @@ impl Machine {
     }
     pub fn command(&mut self, line: &str) {
         self.input_ready = false;
+        self.auto_mode = false;
+        self.listen(None);
         if let Some(pending) = self.pending.take() {
             self.confirm(pending, line);
             return;
@@ -404,7 +500,7 @@ impl Machine {
                 self.line(format!(" Volume Serial Number is {}", self.serial));
                 self.line("");
             }
-            "DIR" => self.dir(&arg),
+            "DIR" => self.cmd_dir(args),
             "CD" | "CHDIR" => {
                 if arg.is_empty() {
                     self.line(self.cwd.clone());
@@ -479,9 +575,9 @@ impl Machine {
                     "Current {} is {}",
                     cmd.to_lowercase(),
                     if cmd == "DATE" {
-                        date_string()
+                        crate::clock::now().dos_date()
                     } else {
-                        time_string()
+                        crate::clock::now().dos_time()
                     }
                 ));
                 self.pending = Some(if cmd == "DATE" {
@@ -529,6 +625,8 @@ impl Machine {
             }
             "RUNSAVER" => self.queue.push_back(Action::SetActivity(Activity::Saver)),
             "A:" => self.cmd_drive_a(),
+            // cmdLandmark takes only `autoMode` (0x1000b5a82): the switches its
+            // title screen lists (/b /nv /q /xx) do nothing in the original.
             "LM" | "LANDMARK" => self
                 .queue
                 .push_back(Action::SetActivity(Activity::Landmark)),
@@ -543,6 +641,10 @@ impl Machine {
                 .queue
                 .push_back(Action::SetActivity(Activity::Invaders)),
             "FT" | "FT.EXE" | "FAKETRIS" => {
+                // cmdFaketris 0x10006d1a2: "AUTO" or "AUTORUN" starts the bot.
+                self.auto_mode = args
+                    .first()
+                    .is_some_and(|a| ["AUTO", "AUTORUN"].contains(&a.to_uppercase().as_str()));
                 self.queue.push_back(Action::SetActivity(Activity::Tetris))
             }
             "TURBO" | "TURBO.EXE" | "TP" | "TPC" => {
@@ -562,9 +664,19 @@ impl Machine {
         // change the virtual user's files while demonstrating COPY/MOVE/DEL.
         let original_fs = self.fs.clone();
         self.command(line);
+        self.auto_mode = true;
         self.fs = original_fs;
         if let Some(pending) = self.pending.take() {
             match pending {
+                // cmdDate_auto 0x1000b6f00 prints the prompt without reading.
+                Pending::Date => {
+                    self.line("Enter new date (dd-mm-yy): ");
+                    self.line("");
+                }
+                Pending::Time => {
+                    self.line("Enter new time: ");
+                    self.line("");
+                }
                 Pending::Format(_) => {
                     self.confirm(Pending::Format("A:".into()), "y");
                     self.pending = None;
@@ -600,22 +712,6 @@ impl Machine {
             let next_prefix = format!("{prefix}{}", if last { "    " } else { "│   " });
             self.draw_tree(&child_path, &grandchildren, &next_prefix);
         }
-    }
-    fn dir(&mut self, arg: &str) {
-        let (path, files) = self
-            .fs
-            .list(&self.cwd, if arg.is_empty() { "*.*" } else { arg });
-        self.line(format!(" Volume in drive C is {}", self.volume));
-        self.line(format!(" Volume Serial Number is {}", self.serial));
-        self.line(format!(" Directory of {path}"));
-        self.line("");
-        let count = files.iter().filter(|f| !f.directory).count();
-        let bytes: u64 = files.iter().filter(|f| !f.directory).map(|f| f.size).sum();
-        for f in files {
-            self.line(f.listing());
-        }
-        self.line(format!("      {count:3} file(s) {bytes:12} bytes"));
-        self.line("              1,273,356,288 bytes free");
     }
     fn confirm(&mut self, pending: Pending, line: &str) {
         match pending {
@@ -1179,63 +1275,13 @@ pub fn tokenize(line: &str) -> Vec<String> {
     }
     words
 }
+/// Local "HH:mm:ss".
 pub fn time_string() -> String {
-    let n = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        % 86400;
-    format!("{:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
+    crate::clock::now().time()
 }
-// NSDateFormatter "EEE MMM dd HH:mm:ss yyyy" (0x100147600), with a zone field
-// ("EEE MMM dd HH:mm:ss zzz yyyy", 0x100089a76) when `zone` is set. The host
-// time zone is not available here, so UTC is used (unverified).
+/// The current time as "EEE MMM dd HH:mm:ss [zzz] yyyy".
 pub fn unix_date_string(zone: bool) -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let days = (secs / 86400) as i64;
-    let t = secs % 86400;
-    let wd = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7) as usize];
-    let z = days + 719468;
-    let era = z / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    let mon = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][(m - 1) as usize];
-    format!(
-        "{wd} {mon} {d:02} {:02}:{:02}:{:02} {}{y}",
-        t / 3600,
-        t / 60 % 60,
-        t % 60,
-        if zone { "UTC " } else { "" }
-    )
-}
-pub fn date_string() -> String {
-    // Gregorian civil date from days since Unix epoch, independent of OS APIs.
-    let days = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        / 86400;
-    let z = days as i64 + 719468;
-    let era = z / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let y = y + if m <= 2 { 1 } else { 0 };
-    format!("{d:02}-{m:02}-{y}")
+    crate::clock::now().unix(zone)
 }
 
 #[cfg(test)]
@@ -1676,5 +1722,71 @@ mod tests {
         }
         lines.pop_if(|l| l.is_empty());
         lines
+    }
+    #[test]
+    fn copy_and_move_take_the_destination_as_a_directory() {
+        let mut m = machine();
+        let file = vfs::Entry {
+            name: "A".into(),
+            ext: "TXT".into(),
+            size: 1,
+            date: String::new(),
+            time: String::new(),
+            directory: false,
+        };
+        m.fs.directories.insert("C:\\".into(), vec![file]);
+        m.command("copy a.txt b.txt");
+        assert_eq!(lines_of(&m)[0], "C:\\A.TXT => C:\\B.TXT\\A.TXT [OK]");
+        assert!(m.fs.get("C:\\B.TXT\\A.TXT").is_some());
+        m.command("copy a.txt .");
+        assert!(m.fs.get("C:\\A.TXT").is_some());
+        m.command("move a.txt new");
+        assert!(m.fs.get("C:\\A.TXT").is_none());
+        assert!(m.fs.get("C:\\NEW\\A.TXT").is_some());
+        m.queue.clear();
+        m.command("move *.zip new");
+        assert_eq!(
+            lines_of(&m),
+            ["File not found - *.zip", "        0 file(s) moved", ""]
+        );
+    }
+    #[test]
+    fn keys_abort_the_outputs_that_poll_the_keyboard() {
+        // Run queued output until the frontend would have to wait at `stop`.
+        fn run_to(m: &mut Machine, stop: impl Fn(&Action) -> bool) {
+            while let Some(action) = m.queue.pop_front() {
+                if stop(&action) {
+                    return;
+                }
+                match action {
+                    Action::Listen(kind) => m.listen(kind),
+                    Action::CheckKey => m.check_key(),
+                    Action::Line(text) => m.screen.writeln(&text),
+                    _ => {}
+                }
+            }
+        }
+        let text = |m: &Machine| m.screen.cells.iter().map(|c| c.ch).collect::<String>();
+        let mut m = machine();
+        m.boot(Mode::Dos);
+        run_to(&mut m, |a| matches!(a, Action::Delay(_)));
+        assert!(m.interrupt_key(false, false));
+        run_to(&mut m, |_| false);
+        assert!(text(&m).contains("MS-DOS(R) Version 4.0"));
+        assert!(!text(&m).contains("Starting Windows 95"));
+
+        m.boot(Mode::Linux);
+        run_to(&mut m, |_| false);
+        m.command("apt install vim");
+        run_to(&mut m, |a| matches!(a, Action::Delay(_)));
+        assert!(m.interrupt_key(false, false));
+        run_to(&mut m, |_| false);
+        assert!(!text(&m).contains("Processing triggers"));
+        assert!(m.listening.is_none());
+
+        m.command("journalctl");
+        run_to(&mut m, |a| matches!(a, Action::Delay(_)));
+        assert!(m.interrupt_key(false, false));
+        assert!(m.queue.is_empty());
     }
 }

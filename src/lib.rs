@@ -1,5 +1,6 @@
 pub mod activities;
 pub mod audio;
+pub mod clock;
 pub mod faketris;
 pub mod gem;
 pub mod ghost;

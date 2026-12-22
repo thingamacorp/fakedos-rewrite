@@ -145,32 +145,22 @@ impl Filesystem {
         }
         false
     }
-    pub fn copy(&mut self, source: &str, destination: &str, remove: bool) -> bool {
-        let Some(mut entry) = self.get(source).cloned().filter(|e| !e.directory) else {
+    /// DOSFilesystem.copyFile(_:toPath:): the destination is always a directory,
+    /// created (without an entry in its parent) if there is none, and a file
+    /// of the same name is replaced.
+    pub fn copy(&mut self, source: &str, directory: &str, remove: bool) -> bool {
+        let Some(entry) = self.get(source).cloned().filter(|e| !e.directory) else {
             return false;
         };
-        let (dir, name) = if self.directories.contains_key(destination) {
-            (destination.to_owned(), entry.full_name())
-        } else {
-            split(destination)
-        };
-        let Some(target) = self.directories.get_mut(&dir) else {
-            return false;
-        };
-        if source == normalize(&dir, &name) {
-            return false;
-        }
-        if let Some((n, e)) = name.rsplit_once('.') {
-            entry.name = n.to_owned();
-            entry.ext = e.to_owned();
-        } else {
-            entry.name = name;
-            entry.ext.clear();
-        }
-        target.retain(|f| f.full_name() != entry.full_name());
-        target.push(entry);
-        if remove {
-            self.delete(source);
+        // Where the original would delete the only copy of a moved file, or
+        // copy a file onto itself, nothing happens here.
+        if split(source).0 != directory {
+            let target = self.directories.entry(directory.to_owned()).or_default();
+            target.retain(|f| f.full_name() != entry.full_name());
+            target.push(entry);
+            if remove {
+                self.delete(source);
+            }
         }
         true
     }

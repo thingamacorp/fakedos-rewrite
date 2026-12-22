@@ -531,6 +531,8 @@ pub fn return_to_dos(machine: &mut Machine) {
     machine.screen.bg = 0;
     machine.screen.resize(80, 25);
     machine.screen.clear();
+    machine.screen.cursor = true;
+    machine.listen(None);
     machine.queue.extend(
         [
             "",

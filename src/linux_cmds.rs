@@ -1,7 +1,7 @@
 //! Linux command handlers, recovered by bounded emulation of the original leaf
 //! routines. Every random draw
 //! is made in the original's order with the original's upper bound.
-use super::{apt_rows, unix_date_string, Action, Machine, Mode};
+use super::{apt_rows, unix_date_string, Action, Interrupt, Machine, Mode};
 use crate::screen::Screen;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -470,6 +470,7 @@ impl Machine {
             format!("{p}-doc"),
         ];
         names.truncate(self.random(4) as usize + 2);
+        self.queue.push_back(Action::Listen(Some(Interrupt::Apt)));
         let need = self.random(11201) + 800;
         let disk = self.random(76) + 5;
         let extra = names.join(" ");
@@ -511,6 +512,7 @@ impl Machine {
             ));
             let ms = self.random(201) + 100;
             self.delay(ms);
+            self.queue.push_back(Action::CheckKey);
         }
         let seconds = self.random(3) + 1;
         // The rate is the announced size / 1024, whatever the duration.
@@ -534,6 +536,7 @@ impl Machine {
                 let ms = self.random(201) + 100;
                 self.delay(ms);
             }
+            self.queue.push_back(Action::CheckKey);
         }
         self.delay(300);
         for (i, name) in names.iter().enumerate() {
@@ -543,6 +546,7 @@ impl Machine {
                 let ms = self.random(151) + 100;
                 self.delay(ms);
             }
+            self.queue.push_back(Action::CheckKey);
         }
         if p == "nginx" || p == "mariadb-server" {
             self.delay(300);
@@ -555,6 +559,7 @@ impl Machine {
         self.delay(200);
         self.line("Processing triggers for libc-bin (2.36-9+deb12u3) ...");
         self.delay(300);
+        self.queue.push_back(Action::Listen(None));
     }
     // debianAptSearch 0x10005aaf0.
     fn apt_search(&mut self, query: &str) {
@@ -688,16 +693,19 @@ impl Machine {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
+        self.queue
+            .push_back(Action::Listen(Some(Interrupt::Output)));
         for _ in 0..count {
             const UNIT: u64 = 1 << 53;
             let ago = self.random(UNIT + 1) as f64 / UNIT as f64 * 3540.0 + 60.0;
             let (process, message) = JOURNAL[self.random(17) as usize];
             self.line(format!(
                 "{} srv-01 {process} {message}",
-                journal_stamp(now.saturating_sub(ago as u64))
+                crate::clock::at(now.saturating_sub(ago as u64)).stamp()
             ));
             self.delay(20);
         }
+        self.queue.push_back(Action::Listen(None));
     }
 
     // unixMan 0x10008dd90: a pager that waits for one key, then clears.
@@ -780,25 +788,4 @@ impl Machine {
         self.queue.push_back(Action::Clear);
         self.queue.push_back(Action::Cursor(true));
     }
-}
-
-// "MMM dd HH:mm:ss", en_US_POSIX; UTC like unix_date_string.
-fn journal_stamp(secs: u64) -> String {
-    let z = (secs / 86400) as i64 + 719468;
-    let doe = z - z / 146097 * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 2 } else { mp - 10 };
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][month as usize];
-    let t = secs % 86400;
-    format!(
-        "{month} {day:02} {:02}:{:02}:{:02}",
-        t / 3600,
-        t / 60 % 60,
-        t % 60
-    )
 }
