@@ -70,6 +70,7 @@ fn options() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!("FakeDOS native Rust/SDL3 reconstruction\n--data DIR --assets DIR --fullscreen --no-ghost --mute --warp 1..9 --config FILE\nWindows screen saver: /s run, /c settings, /p preview\n--script FILE --capture-dir DIR --smoke-test\nF11 fullscreen, F12 capture, Esc exit/return, Ctrl+C interrupt");
+                println!("{}", fakedos::app::HELP);
                 std::process::exit(0);
             }
             _ => {
@@ -94,8 +95,10 @@ fn options() -> Result<Options, String> {
 fn main() {
     if let Err(e) = run() {
         eprintln!("FakeDOS: {e}");
-        // The .scr has no console to print to.
-        if std::env::current_exe().is_ok_and(|exe| screensaver::is_scr(&exe)) {
+        // The .scr and fakedosw.exe have no console to print to.
+        if std::env::current_exe().is_ok_and(|exe| {
+            screensaver::is_scr(&exe) || exe.file_stem().is_some_and(|n| n == "fakedosw")
+        }) {
             message_box(&e);
         }
         std::process::exit(1);
@@ -103,11 +106,17 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(result) = fakedos::app::try_main(&args) {
+        return result;
+    }
     let options = options()?;
     match options.launch {
         // A blank preview is all Windows gets; see screensaver::Launch::Preview.
         Launch::Preview => return Ok(()),
-        Launch::Configure => return configure(options.config),
+        Launch::Configure => {
+            return fakedos::app::configure(options.data, options.assets, options.config)
+        }
         Launch::Normal | Launch::Saver => {}
     }
     let saver_mode = options.launch == Launch::Saver;
@@ -1008,19 +1017,6 @@ fn run() -> Result<(), String> {
     if let Some(a) = audio {
         a.stop();
     }
-    Ok(())
-}
-
-/// `/c`: there is no preferences window, so point at the settings file.
-fn configure(path: Option<PathBuf>) -> Result<(), String> {
-    let path = path.ok_or("No settings directory found")?;
-    Settings::create_if_missing(&path)?;
-    let text = format!(
-        "FakeDOS settings are in this text file:\n\n{}\n\nEdit it with a text editor.",
-        path.display()
-    );
-    println!("{text}");
-    message_box(&text);
     Ok(())
 }
 

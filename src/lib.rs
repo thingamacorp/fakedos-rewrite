@@ -1,4 +1,5 @@
 pub mod activities;
+pub mod app;
 pub mod audio;
 pub mod clock;
 pub mod faketris;

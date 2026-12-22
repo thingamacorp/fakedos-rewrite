@@ -75,11 +75,37 @@ cargo run --release -- --fullscreen --no-ghost --mute --warp 5
 
 Run from the repository root, or pass `--data` and `--assets`.
 
+## Tray icon, windows and install
+
+| Option | Meaning |
+| --- | --- |
+| `--tray` | Tray icon with the original's menu; starts FakeDOS after idle time |
+| `--preferences`, `--about`, `--welcome` | The settings, About and welcome windows |
+| `--render FILE.png` | Draw one of those three windows to a file instead |
+
+The tray menu has *Start FakeDOS*, the idle time (1, 2, 5, 10 or 30 minutes, or
+off; default 5), *Settings* and *Quit*. Idle time is only asked from the system,
+never measured with keyboard or mouse hooks: `GetLastInputInfo` on Windows, the
+X screen saver extension (`libXss`) on X11, and the GNOME or freedesktop D-Bus
+idle counter (through `gdbus`) on Wayland. Where none of these answers, the
+show never starts by itself and the menu says so. On Linux the icon needs an
+(Ayatana) AppIndicator library and a panel with a tray. Nothing locks the
+computer.
+
+On Linux, `tools/install.sh` installs a release build, the recovered data and
+the assets for the current user; `tools/uninstall.sh` removes them (`--purge`
+also removes the settings). On Windows, copy `recovered/` and `assets/` into
+`dist/windows` and run `install.ps1` there; `uninstall.ps1` is its counterpart.
+Starting the tray icon at login is off unless you pass `--autostart`
+(`-Autostart`), and `--no-autostart` (`-NoAutostart`) undoes it.
+
 ## Settings
 
 The original's `fdos.cfg` format is read from `~/.config/FakeDOS/fdos.cfg`
-(`$XDG_CONFIG_HOME`) or `%APPDATA%\FakeDOS\fdos.cfg`. The file is optional;
-`fakedos /c` creates one with the defaults. Command-line options override it.
+(`$XDG_CONFIG_HOME`) or `%APPDATA%\FakeDOS\fdos.cfg`. The file is optional; the
+settings window (`--preferences`, or `/c` on Windows) writes it on the first
+change and keeps lines it does not know. The idle time before the tray icon
+starts FakeDOS is in `app.cfg` beside it. Command-line options override.
 
 ```ini
 AutoRun=ON         # ghost writer
@@ -111,7 +137,8 @@ needs:
 - the SDL3 MinGW development package (`SDL3_MINGW=/path/x86_64-w64-mingw32`)
 - a nightly toolchain with `rust-src` (`rustup component add rust-src --toolchain nightly`)
 
-It also writes `FakeDOS.scr`. Keep `SDL3.dll` beside both. The screen saver looks
+It also writes `FakeDOS.scr` and `fakedosw.exe` (no console window, used by the
+shortcuts). Keep `SDL3.dll` beside them. The screen saver looks
 for `recovered/` (and `assets/` for sounds) next to itself, so copy
 `research/local/recovered` there, then right-click the `.scr` and choose
 *Install*. It leaves on any key, click or mouse movement, covers one display, and
@@ -134,11 +161,13 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
   only pause instead of replaying pointer movement.
 - Some layouts, timings and desktop details are approximations. Guesses are
   marked in the source. Random sequences differ from the original's.
-- No settings window, tray icon, global idle detection or installer.
-- The Atari and QL sound switches are kept in the settings file, but those
-  sounds are not played.
-- The original draws a decorative CRT monitor in its welcome and About windows;
-  neither window exists here. No CRT filter on the simulated screen was found.
+- No command log, updater or single-sound switches. The settings window has no
+  search field, history buttons or autorun forecast, and uses the VGA font
+  instead of the system's.
+- The welcome panel cannot sit under the tray icon, and only a click on it (or
+  8 seconds) dismisses it. Transparency and placement depend on the desktop.
+- The CRT monitor's shadows, glows and power animation are approximations. No
+  CRT filter on the simulated screen was found.
 
 ## Original content
 

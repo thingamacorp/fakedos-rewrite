@@ -7,7 +7,8 @@
 #   SDL3_MINGW      the x86_64-w64-mingw32 directory of SDL3-devel-*-mingw
 #   FAKEDOS_NIGHTLY toolchain name (default: nightly)
 #
-# Output: dist/windows/fakedos.exe and FakeDOS.scr, plus SDL3.dll next to them.
+# Output: dist/windows/fakedos.exe, fakedosw.exe (no console) and FakeDOS.scr,
+# SDL3.dll and the per-user install scripts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -44,4 +45,7 @@ cp "$sdl/bin/SDL3.dll" dist/windows/
 # The screen saver is the same program marked as a GUI application, so that no
 # console window appears.
 "$toolchain/bin/llvm-objcopy" --subsystem windows dist/windows/fakedos.exe dist/windows/FakeDOS.scr
-echo "Built dist/windows/fakedos.exe and FakeDOS.scr (both need SDL3.dll beside them)"
+# The same again for shortcuts and the tray icon.
+cp dist/windows/FakeDOS.scr dist/windows/fakedosw.exe
+cp tools/windows/install.ps1 tools/windows/uninstall.ps1 dist/windows/
+echo "Built dist/windows/fakedos.exe, fakedosw.exe and FakeDOS.scr (all need SDL3.dll beside them)"
