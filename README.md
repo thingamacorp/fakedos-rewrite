@@ -57,21 +57,48 @@ cargo run --release -- --fullscreen --no-ghost --mute --warp 5
 | --- | --- |
 | `--data DIR` | Recovered data (default `research/local/recovered`, or `FAKEDOS_DATA`) |
 | `--assets DIR` | The original app's resource directory, for sounds |
-| `--fullscreen`, `/s` | Start in fullscreen |
+| `--fullscreen` | Start in fullscreen |
+| `/s`, `/c`, `/p` | Windows screen saver: run, settings, preview (blank) |
+| `--config FILE` | Settings file (see below) |
 | `--no-ghost` | Disable idle typing |
 | `--mute` | Disable sound |
-| `--warp 1..9` | Speed up delays |
+| `--warp 1..9` | Speed up delays (default 1, the original speed) |
 | `--script FILE`, `--capture-dir DIR`, `--smoke-test` | Automated testing |
 
 | Key | Action |
 | --- | --- |
 | F11 | Toggle fullscreen |
 | F12 | Save a screenshot |
-| Esc | Leave an activity or desktop, or exit |
+| Esc | Leave an activity or desktop, or exit (only clears the line if a password is set) |
 | Ctrl+C | Interrupt |
 | Up / Down | Command history |
 
 Run from the repository root, or pass `--data` and `--assets`.
+
+## Settings
+
+The original's `fdos.cfg` format is read from `~/.config/FakeDOS/fdos.cfg`
+(`$XDG_CONFIG_HOME`) or `%APPDATA%\FakeDOS\fdos.cfg`. The file is optional;
+`fakedos /c` creates one with the defaults. Command-line options override it.
+
+```ini
+AutoRun=ON         # ghost writer
+AutoTypeStart=15   # idle seconds before it starts
+AutoDelay=5        # seconds between its commands
+Sound=ON
+Volume=100
+Break=ON           # Ctrl+C
+Saver=OFF          # snake saver, only with AutoRun=OFF
+SaverStart=30
+WarpFactor=1
+Password=          # asked for by EXIT; stored as plain text
+```
+
+(The `#` notes are for this page; put comments on their own lines in the file.)
+Also read: `SoundDOS`, `SoundAta`, `SoundQL`, `SoundWin`, `AutoMix` (0..4) and
+`AutoLinux`, `AutoWin95`, `AutoC64`, `AutoAtari`, `AutoQL` (`Off`, `Rare`,
+`Normal`, `Often`). `Log` and `LockOnExit` are accepted but do nothing; the
+rewrite never locks the machine. The password is not a security measure.
 
 ## Windows
 
@@ -82,8 +109,12 @@ needs:
 - the SDL3 MinGW development package (`SDL3_MINGW=/path/x86_64-w64-mingw32`)
 - a nightly toolchain with `rust-src` (`rustup component add rust-src --toolchain nightly`)
 
-Keep `SDL3.dll` beside the executable. Fullscreen and audio on Windows are
-untested.
+It also writes `FakeDOS.scr`. Keep `SDL3.dll` beside both. The screen saver looks
+for `recovered/` (and `assets/` for sounds) next to itself, so copy
+`research/local/recovered` there, then right-click the `.scr` and choose
+*Install*. It leaves on any key, click or mouse movement, covers one display, and
+shows nothing in the preview box. Fullscreen, audio and the screen saver on
+Windows are untested.
 
 ## Tests
 
@@ -102,8 +133,10 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
 - Some window positions, game behaviour and layouts are approximations. Guesses
   are marked in the source.
 - Invaders has no enemy bombs, shields or lives yet.
-- No CRT effect, settings window, tray icon, global idle detection, `.scr`
-  integration or installer.
+- No settings window, tray icon, global idle detection, installer, command log
+  or single-sound switches.
+- The original draws a decorative CRT monitor in its welcome and About windows;
+  neither window exists here. No CRT filter on the simulated screen was found.
 
 ## Original content
 

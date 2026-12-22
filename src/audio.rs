@@ -122,6 +122,8 @@ impl Voice {
 pub struct Mixer {
     tone_node: Voice,
     sample_node: Voice,
+    /// `DOSSound.volume` (`VOLUME=` / 100); `None` is the default 100.
+    volume: Option<f32>,
 }
 impl Mixer {
     /// `tone`: stops the node, schedules one buffer, plays (0x1000cd91b..0x1000cd948).
@@ -156,10 +158,9 @@ impl Mixer {
     }
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
-        self.tone_node
-            .mix_into(out, TONE_NODE_VOLUME * MASTER_VOLUME);
-        self.sample_node
-            .mix_into(out, SAMPLE_NODE_VOLUME * MASTER_VOLUME);
+        let volume = self.volume.unwrap_or(MASTER_VOLUME);
+        self.tone_node.mix_into(out, TONE_NODE_VOLUME * volume);
+        self.sample_node.mix_into(out, SAMPLE_NODE_VOLUME * volume);
         for v in out.iter_mut() {
             *v = v.clamp(-1.0, 1.0);
         }
@@ -238,6 +239,11 @@ impl Audio {
             mixer,
             _stream: stream,
         })
+    }
+    pub fn set_volume(&self, volume: f32) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.volume = Some(volume.clamp(0.0, 1.0));
+        }
     }
     pub fn tone(&self, hz: f32, ms: u64) {
         if let Ok(mut m) = self.mixer.lock() {

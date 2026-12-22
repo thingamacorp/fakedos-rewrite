@@ -5,5 +5,7 @@ pub mod graphics;
 pub mod machine;
 pub mod reference;
 pub mod screen;
+pub mod screensaver;
+pub mod settings;
 pub mod unixfs;
 pub mod vfs;

@@ -4,6 +4,8 @@ use fakedos::{
     graphics::{Font, Frame},
     machine::{self, Action, Activity, Machine, Mode},
     reference::{self, Reference},
+    screensaver::{self, InputWatch, Launch},
+    settings::{self, ExitPrompt, Settings},
     vfs::Filesystem,
 };
 use sdl3::{
@@ -24,42 +26,64 @@ struct Options {
     fullscreen: bool,
     ghost: bool,
     sound: bool,
-    warp: u8,
+    warp: Option<u8>,
+    launch: Launch,
+    config: Option<PathBuf>,
     smoke: bool,
     script: Option<PathBuf>,
     capture: PathBuf,
 }
 fn options() -> Result<Options, String> {
-    let mut o=Options{data:reference::default_data(),assets:PathBuf::from("research/local/fakedos-original/FakeDOS/FakeDOS.app/Contents/Resources/FakeDOS_FakeDOS.bundle/Contents/Resources"),fullscreen:false,ghost:true,sound:true,warp:5,smoke:false,script:None,capture:PathBuf::from("research/local/rust-screenshots")};
-    let mut args = std::env::args().skip(1);
+    let mut o=Options{data:reference::default_data(),assets:PathBuf::from("research/local/fakedos-original/FakeDOS/FakeDOS.app/Contents/Resources/FakeDOS_FakeDOS.bundle/Contents/Resources"),fullscreen:false,ghost:true,sound:true,warp:None,launch:Launch::Normal,config:None,smoke:false,script:None,capture:PathBuf::from("research/local/rust-screenshots")};
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().is_none() && std::env::current_exe().is_ok_and(|e| screensaver::is_scr(&e)) {
+        o.launch = Launch::Configure;
+    }
     while let Some(a) = args.next() {
         match a.as_str() {
             "--data" => o.data = PathBuf::from(args.next().ok_or("Missing --data path")?),
             "--assets" => o.assets = PathBuf::from(args.next().ok_or("Missing --assets path")?),
-            "--fullscreen" | "/s" => o.fullscreen = true,
+            "--fullscreen" => o.fullscreen = true,
+            "--config" => {
+                o.config = Some(PathBuf::from(args.next().ok_or("Missing --config path")?))
+            }
             "--no-ghost" => o.ghost = false,
             "--mute" => o.sound = false,
             "--smoke-test" => o.smoke = true,
             "--warp" => {
-                o.warp = args
+                let warp = args
                     .next()
                     .ok_or("Missing warp")?
                     .parse()
                     .map_err(|_| "Invalid warp")?;
-                if !(1..=9).contains(&o.warp) {
+                if !(1..=9).contains(&warp) {
                     return Err("Warp must be 1..9".into());
                 }
+                o.warp = Some(warp);
             }
             "--script" => o.script = Some(PathBuf::from(args.next().ok_or("Missing script")?)),
             "--capture-dir" => {
                 o.capture = PathBuf::from(args.next().ok_or("Missing capture directory")?)
             }
             "--help" | "-h" => {
-                println!("FakeDOS native Rust/SDL3 reconstruction\n--data DIR --assets DIR --fullscreen --no-ghost --mute --warp 1..9\n--script FILE --capture-dir DIR --smoke-test\nF11 fullscreen, F12 capture, Esc exit/return, Ctrl+C interrupt");
+                println!("FakeDOS native Rust/SDL3 reconstruction\n--data DIR --assets DIR --fullscreen --no-ghost --mute --warp 1..9 --config FILE\nWindows screen saver: /s run, /c settings, /p preview\n--script FILE --capture-dir DIR --smoke-test\nF11 fullscreen, F12 capture, Esc exit/return, Ctrl+C interrupt");
                 std::process::exit(0);
             }
-            _ => return Err(format!("Unknown argument: {a}")),
+            _ => {
+                let (launch, handle_follows) = screensaver::parse_argument(&a)
+                    .ok_or_else(|| format!("Unknown argument: {a}"))?;
+                o.launch = launch;
+                if handle_follows {
+                    args.next_if(|h| h.parse::<u64>().is_ok());
+                }
+            }
         }
+    }
+    o.data = screensaver::beside_exe(o.data, "recovered");
+    o.assets = screensaver::beside_exe(o.assets, "assets");
+    // Automated runs must not depend on the user's own settings.
+    if o.config.is_none() && o.script.is_none() && !o.smoke {
+        o.config = settings::default_path();
     }
     Ok(o)
 }
@@ -67,19 +91,44 @@ fn options() -> Result<Options, String> {
 fn main() {
     if let Err(e) = run() {
         eprintln!("FakeDOS: {e}");
+        // The .scr has no console to print to.
+        if std::env::current_exe().is_ok_and(|exe| screensaver::is_scr(&exe)) {
+            message_box(&e);
+        }
         std::process::exit(1);
     }
 }
 
 fn run() -> Result<(), String> {
     let options = options()?;
+    match options.launch {
+        // A blank preview is all Windows gets; see screensaver::Launch::Preview.
+        Launch::Preview => return Ok(()),
+        Launch::Configure => return configure(options.config),
+        Launch::Normal | Launch::Saver => {}
+    }
+    let saver_mode = options.launch == Launch::Saver;
+    let settings = match &options.config {
+        Some(path) => Settings::load(path).unwrap_or_else(|e| {
+            eprintln!("Settings ignored: {e}");
+            Settings::default()
+        }),
+        None => Settings::default(),
+    };
     let font = Font::load(&options.data)?;
     let reference = Reference::load(&options.data.join("reference.json"))?;
     let fs = Filesystem::load(&options.data.join("filesystem.json"))?;
     let mut machine = Machine::new(reference, fs);
-    machine.warp = options.warp;
-    machine.ghost = options.ghost;
-    machine.sound = options.sound;
+    machine.warp = options.warp.unwrap_or(settings.warp);
+    machine.ghost = options.ghost && settings.auto_run;
+    machine.sound = options.sound && settings.sound;
+    for (name, value) in [
+        ("BREAK", settings.break_enabled),
+        ("LOG", settings.log),
+        ("SAVER", settings.saver),
+    ] {
+        machine.toggles.insert(name.into(), value);
+    }
     machine.boot(Mode::Dos);
     machine.set_unix_fs(fakedos::unixfs::UnixFs::load(
         &options.data.join("unix-filesystem.json"),
@@ -89,9 +138,12 @@ fn run() -> Result<(), String> {
     let mut builder = video.window("FakeDOS — Rust / SDL3", 960, 600);
     builder.position_centered().resizable();
     let mut window = builder.build().map_err(|e| e.to_string())?;
-    let mut fullscreen = options.fullscreen;
+    let mut fullscreen = options.fullscreen || saver_mode;
     if fullscreen {
         window.set_fullscreen(true).map_err(|e| e.to_string())?;
+    }
+    if saver_mode {
+        sdl.mouse().show_cursor(false);
     }
     let mut canvas = window.into_canvas();
     let textures = canvas.texture_creator();
@@ -102,7 +154,10 @@ fn run() -> Result<(), String> {
     video.text_input().start(canvas.window());
     let audio = if options.sound {
         match Audio::new(&sdl) {
-            Ok(a) => Some(a),
+            Ok(a) => {
+                a.set_volume(f32::from(settings.volume) / 100.0);
+                Some(a)
+            }
             Err(e) => {
                 eprintln!("Audio unavailable (continuing muted): {e}");
                 None
@@ -135,6 +190,10 @@ fn run() -> Result<(), String> {
     let mut ghost_post = false;
     let mut ghost_pause_until: Option<Instant> = None;
     let mut planner = fakedos::ghost::Planner::new();
+    planner.mix = settings.auto_mix;
+    planner.levels = settings.guest_levels;
+    let mut exit_prompt: Option<ExitPrompt> = None;
+    let mut input_watch = InputWatch::new(Instant::now());
     let mut next_ghost = Instant::now();
     let mut ghost_deadline: Option<Instant> = None;
     let mut script: VecDeque<String> = if let Some(path) = &options.script {
@@ -164,6 +223,9 @@ fn run() -> Result<(), String> {
         let frame_start = Instant::now();
         let now = Instant::now();
         for event in events.poll_iter() {
+            if saver_mode && !scripted && input_watch.ends(&event, now) {
+                break 'app;
+            }
             match event {
                 Event::Quit { .. } => break 'app,
                 Event::KeyDown {
@@ -220,7 +282,28 @@ fn run() -> Result<(), String> {
                         next_action = now;
                         continue;
                     }
-                    if key == Keycode::C && keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) {
+                    if let Some(mut prompt) = exit_prompt.take() {
+                        match key {
+                            Keycode::Return | Keycode::KpEnter => {
+                                let command = std::mem::take(&mut prompt.command);
+                                if prompt.submit(&mut machine.screen, &settings.password) {
+                                    machine.command(&command);
+                                    history_pos = machine.history.len();
+                                }
+                            }
+                            Keycode::Escape => prompt.cancel(&mut machine.screen),
+                            Keycode::Backspace => {
+                                prompt.backspace(&mut machine.screen);
+                                exit_prompt = Some(prompt);
+                            }
+                            _ => exit_prompt = Some(prompt),
+                        }
+                        continue;
+                    }
+                    if key == Keycode::C
+                        && keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+                        && machine.toggles.get("BREAK") != Some(&false)
+                    {
                         machine.queue.clear();
                         machine.pending = None;
                         machine.screen.writeln("^C");
@@ -256,12 +339,30 @@ fn run() -> Result<(), String> {
                         continue;
                     }
                     if key == Keycode::Escape {
+                        // With a password set, Esc only clears the line (as the original
+                        // always does) so it cannot be used to skip the prompt.
+                        if !settings.password.is_empty() {
+                            input.clear();
+                            continue;
+                        }
                         break 'app;
                     }
                     if machine.queue.is_empty() {
                         match key {
                             Keycode::Return | Keycode::KpEnter => {
-                                submit(&mut machine, &mut input);
+                                if !settings.password.is_empty()
+                                    && machine.pending.is_none()
+                                    && settings::ends_session(machine.mode, &input)
+                                {
+                                    let prompt = machine.prompt();
+                                    machine.screen.write(&prompt);
+                                    machine.screen.writeln(&input);
+                                    let command = std::mem::take(&mut input);
+                                    exit_prompt =
+                                        Some(ExitPrompt::start(&mut machine.screen, command));
+                                } else {
+                                    submit(&mut machine, &mut input);
+                                }
                                 history_pos = machine.history.len();
                             }
                             Keycode::Backspace => {
@@ -299,7 +400,10 @@ fn run() -> Result<(), String> {
                     activity.clear_held_keys();
                 }
                 Event::TextInput { text, .. } => {
-                    if machine.queue.is_empty()
+                    if let Some(prompt) = exit_prompt.as_mut() {
+                        prompt.type_text(&mut machine.screen, &text);
+                        last_input = now;
+                    } else if machine.queue.is_empty()
                         && machine.activity == Activity::Shell
                         && !matches!(machine.mode, Mode::Windows | Mode::Atari)
                         && input.chars().count() < 240
@@ -426,7 +530,7 @@ fn run() -> Result<(), String> {
                         }
                     }
                     Action::Sound(name) => {
-                        if machine.sound {
+                        if machine.sound && settings.system_sound(machine.mode) {
                             if let Some(a) = &audio {
                                 if let Err(e) = a.wav(&options.assets.join(format!("{name}.wav"))) {
                                     eprintln!("Sound {name}: {e}");
@@ -435,7 +539,7 @@ fn run() -> Result<(), String> {
                         }
                     }
                     Action::Tone(hz, ms) => {
-                        if machine.sound {
+                        if machine.sound && settings.system_sound(machine.mode) {
                             if let Some(a) = &audio {
                                 a.tone(hz, ms);
                             }
@@ -458,7 +562,9 @@ fn run() -> Result<(), String> {
         if machine.activity != Activity::Shell {
             activity.tick(machine.activity);
         }
-        let ready = machine.queue.is_empty() && machine.activity == Activity::Shell;
+        let ready = machine.queue.is_empty()
+            && machine.activity == Activity::Shell
+            && exit_prompt.is_none();
         // editLine's timed wait begins at the prompt, not while boot output or
         // another activity is still running (0x1000b4005..0x1000b40de).
         if !ready && !ghost_running {
@@ -550,7 +656,7 @@ fn run() -> Result<(), String> {
             && !matches!(machine.mode, Mode::Windows | Mode::Atari)
             && machine.pending.is_none()
             && (ghost_running
-                || last_input.elapsed() >= Duration::from_secs(fakedos::ghost::IDLE_START_SECS))
+                || last_input.elapsed() >= Duration::from_secs(settings.auto_type_start))
         {
             // editLine waits AutoTypeStart seconds (default 15, 0x1000b27... store at
             // +0x50) for a key, then calls AutoMode.run (0x1000b4d62).
@@ -561,7 +667,7 @@ fn run() -> Result<(), String> {
                 ghost_post = false;
                 ghost_pause_until = Some(
                     now + machine::scaled_delay(
-                        1000 * fakedos::ghost::AUTO_DELAY_SECS,
+                        settings.auto_delay.saturating_mul(1000),
                         machine.warp,
                     ),
                 );
@@ -619,6 +725,18 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        // With autorun off, editLine waits SaverStart seconds for a key and then runs
+        // the DOS snake (0x1000b3ff0..0x1000b4342).
+        if !scripted
+            && ready
+            && !machine.ghost
+            && machine.toggles.get("SAVER") == Some(&true)
+            && machine.mode == Mode::Dos
+            && machine.pending.is_none()
+            && last_input.elapsed() >= Duration::from_secs(settings.saver_start)
+        {
+            machine.activity = Activity::Saver;
+        }
         let (width, height) = if machine.activity != Activity::Shell {
             (640, 400)
         } else {
@@ -671,7 +789,7 @@ fn run() -> Result<(), String> {
             } else if ready {
                 shown.write(&machine.prompt());
                 shown.write(&input);
-            } else {
+            } else if exit_prompt.is_none() {
                 shown.cursor = false;
             }
             if machine.mode == Mode::Ql {
@@ -729,6 +847,24 @@ fn run() -> Result<(), String> {
         a.stop();
     }
     Ok(())
+}
+
+/// `/c`: there is no preferences window, so point at the settings file.
+fn configure(path: Option<PathBuf>) -> Result<(), String> {
+    let path = path.ok_or("No settings directory found")?;
+    Settings::create_if_missing(&path)?;
+    let text = format!(
+        "FakeDOS settings are in this text file:\n\n{}\n\nEdit it with a text editor.",
+        path.display()
+    );
+    println!("{text}");
+    message_box(&text);
+    Ok(())
+}
+
+fn message_box(text: &str) {
+    use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
+    let _ = show_simple_message_box(MessageBoxFlag::INFORMATION, "FakeDOS", text, None);
 }
 
 fn submit(machine: &mut Machine, input: &mut String) {
