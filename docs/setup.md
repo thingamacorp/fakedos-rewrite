@@ -3,7 +3,7 @@
 | Platform | Release download | State |
 | --- | --- | --- |
 | Linux (x86-64) | yes | Tested on Arch Linux (XFCE) and WSL |
-| Windows 10/11 (x86-64) | yes | Briefly tested; screen saver, tray, idle start and install script untried |
+| Windows 10/11 (x86-64) | yes | Works; screen saver, tray, idle start and install script untried |
 | macOS | no | Untested; use the [original](https://fakedos.com/) |
 
 Every platform needs **your own copy of FakeDOS**. Neither this repository nor

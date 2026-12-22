@@ -181,6 +181,11 @@ original. `tests/native-tour.txt` is a script that walks through the screens.
 - On some virtual X servers (seen with Xvnc) SDL reports every mouse click twice.
   Setting `SDL_VIDEO_X11_XINPUT2=0` avoids it.
 
+## Licence
+
+The code of this rewrite is under the [MIT licence](LICENSE). The licence does
+not cover the material described below.
+
 ## Original content
 
 FakeDOS is closed-source software belonging to its authors. To behave like it,
