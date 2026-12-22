@@ -3,6 +3,7 @@ pub mod audio;
 pub mod faketris;
 pub mod ghost;
 pub mod graphics;
+pub mod guest;
 pub mod invaders;
 pub mod machine;
 pub mod reference;

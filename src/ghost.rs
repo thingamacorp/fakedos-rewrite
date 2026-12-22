@@ -252,6 +252,13 @@ impl<R: RandomSource> Ghost<R> {
         self.case = 0;
         self.type_command(true);
     }
+    /// `typeslow` with errors for a guest session, which keeps its own queue.
+    pub fn typed(&mut self, text: &str) -> VecDeque<Keystroke> {
+        self.command = text.into();
+        self.case = 0;
+        self.type_command(true);
+        std::mem::take(&mut self.events)
+    }
     fn type_command(&mut self, errors: bool) {
         self.events.clear();
         for c in self.command.clone().chars() {

@@ -195,7 +195,13 @@ fn run() -> Result<(), String> {
     let mut exit_prompt: Option<ExitPrompt> = None;
     let mut input_watch = InputWatch::new(Instant::now());
     let mut next_ghost = Instant::now();
-    let mut ghost_deadline: Option<Instant> = None;
+    let mut activity_deadline: Option<Instant> = None;
+    let mut director = fakedos::guest::Director::default();
+    let mut guest_run: Option<fakedos::guest::Session> = None;
+    let mut launching: Option<fakedos::ghost::Guest> = None;
+    // Set when a key or click is used up by taking over from a guest session, or
+    // by quitting a program (the original flushes the keyboard when one ends).
+    let mut swallow_text = false;
     let mut script: VecDeque<String> = if let Some(path) = &options.script {
         std::fs::read_to_string(path)
             .map_err(|e| e.to_string())?
@@ -219,9 +225,6 @@ fn run() -> Result<(), String> {
     let mut boot_menu: Option<(Instant, Duration, u8)> = None;
     let mut boot_key_wait = false;
     let mut boot_key_seen = false;
-    // The original flushes the keyboard when a program ends; drop the text
-    // event belonging to the key that quit.
-    let mut swallow_text = false;
     'app: loop {
         let frame_start = Instant::now();
         let now = Instant::now();
@@ -238,13 +241,27 @@ fn run() -> Result<(), String> {
                 } => {
                     last_input = now;
                     swallow_text = false;
+                    if let Some(session) = guest_run.take() {
+                        ghost_running = false;
+                        ghost_post = false;
+                        ghost_pause_until = None;
+                        planner.reset();
+                        if let Some(a) = &audio {
+                            a.stop();
+                        }
+                        if session.interrupt(&mut machine, &mut input, key == Keycode::Escape) {
+                            swallow_text = true;
+                            continue;
+                        }
+                    }
                     if ghost_running {
                         // Any key sets shouldStop (0x10a) in AutoMode: abort and clear the line.
                         ghost_running = false;
                         ghost_active = false;
                         ghost_post = false;
                         ghost_pause_until = None;
-                        ghost_deadline = None;
+                        activity_deadline = None;
+                        launching = None;
                         planner.reset();
                         input.clear();
                         typer.events.clear();
@@ -425,6 +442,12 @@ fn run() -> Result<(), String> {
                     if matches!(machine.mode, Mode::Windows | Mode::Atari) =>
                 {
                     let (x, y) = map_mouse(&canvas, x, y, frame.width as u32, frame.height as u32);
+                    // GUESS: a click takes a desktop over from its ghost like a key.
+                    if guest_run.take().is_some() {
+                        ghost_running = false;
+                        ghost_post = false;
+                        planner.reset();
+                    }
                     if machine.mode == Mode::Windows
                         && y >= frame.height as i32 - 28
                         && (2..56).contains(&x)
@@ -506,9 +529,13 @@ fn run() -> Result<(), String> {
                     Action::BootMenu(ms) => {
                         boot_key_seen = false;
                         let duration = machine::scaled_delay(ms, machine.warp);
+                        let choice = guest_run.as_ref().and_then(|s| s.boot_choice());
                         if !duration.is_zero() {
-                            boot_menu = Some((now + duration, duration, 2));
+                            boot_menu = Some((now + duration, duration, choice.unwrap_or(2)));
                             break;
+                        }
+                        if choice == Some(1) {
+                            machine.boot(Mode::Windows);
                         }
                     }
                     Action::Line(s) => machine.screen.writeln(&s),
@@ -610,6 +637,15 @@ fn run() -> Result<(), String> {
                         "linux" => Mode::Linux,
                         _ => Mode::Dos,
                     });
+                } else if let Some(name) = command.strip_prefix("@guest ") {
+                    use fakedos::ghost::Guest;
+                    guest_run = Some(director.launch(match name {
+                        "windows" => Guest::Win95,
+                        "atari" => Guest::Atari,
+                        "ql" => Guest::Ql,
+                        "c64" => Guest::C64,
+                        _ => Guest::Linux,
+                    }));
                 } else if let Some(name) = command.strip_prefix("@activity ") {
                     machine.activity = match name {
                         "saver" => Activity::Saver,
@@ -651,91 +687,105 @@ fn run() -> Result<(), String> {
                 break 'app;
             }
         }
-        if ghost_running && ghost_deadline.is_some_and(|deadline| now >= deadline) {
-            // Guess: how long a guest/activity demo runs before AutoMode resumes is not
-            // recovered; 12 s is a guess, not original behaviour.
-            ghost_deadline = None;
+        // GUESS: how long an activity started by a DOS case (landmark, defrag, ...)
+        // runs under AutoMode is not recovered.
+        if ghost_running && activity_deadline.is_some_and(|deadline| now >= deadline) {
+            activity_deadline = None;
             machine.activity = Activity::Shell;
-            if matches!(
-                machine.mode,
-                Mode::Windows | Mode::Atari | Mode::Ql | Mode::C64 | Mode::Linux
-            ) {
-                machine.boot(Mode::Dos);
-            } else {
-                machine.screen.clear();
-            }
+            machine.screen.clear();
             ghost_post = true;
         }
-        if !scripted
+        let ready = machine.queue.is_empty() && machine.activity == Activity::Shell;
+        if let Some(session) = guest_run.as_mut() {
+            // Guest sessions end when their scripts do (runGuest 0x1000108b0).
+            if ready
+                && boot_menu.is_none()
+                && session.tick(now, &mut machine, &mut input, &mut typer)
+            {
+                if session.guest.is_some() && ghost_running {
+                    // AutoMode goes on with its next command count (0x10000ffc6).
+                    ghost_post = true;
+                } else {
+                    ghost_running = false;
+                    last_input = now;
+                }
+                guest_run = None;
+            }
+        } else if !scripted
             && machine.ghost
             && ready
-            && ghost_deadline.is_none()
+            && activity_deadline.is_none()
             && !matches!(machine.mode, Mode::Windows | Mode::Atari)
             && machine.pending.is_none()
             && (ghost_running
                 || last_input.elapsed() >= Duration::from_secs(settings.auto_type_start))
         {
             // editLine waits AutoTypeStart seconds (default 15, 0x1000b27... store at
-            // +0x50) for a key, then calls AutoMode.run (0x1000b4d62).
-            ghost_running = true;
-            if ghost_post {
-                // After each command AutoMode.run calls mydelay(1000) AutoDelay (default 5)
-                // times (0x10000ff5f); mydelay is warp scaled.
-                ghost_post = false;
-                ghost_pause_until = Some(
-                    now + machine::scaled_delay(
-                        settings.auto_delay.saturating_mul(1000),
-                        machine.warp,
-                    ),
-                );
-            }
-            if ghost_pause_until.is_some_and(|t| now < t) {
-                // still in the inter-command pause
-            } else {
-                ghost_pause_until = None;
-                if !ghost_active {
-                    if machine.mode != Mode::Dos {
-                        // Guess: only the DOS prompt runs AutoMode in the original
-                        // (editLine); other prompts have their own idle routines whose
-                        // scripts are not recovered here. Return to DOS after the demo.
-                        ghost_deadline = Some(now + Duration::from_secs(12));
-                    } else {
+            // +0x50) for a key, then calls AutoMode.run (0x1000b4d62). Guest shells
+            // have their own idle demos.
+            if !ghost_running && machine.mode != Mode::Dos {
+                guest_run = director.idle(machine.mode, input.chars().count());
+            } else if machine.mode == Mode::Dos {
+                // AutoMode.run draws the prompt and waits AutoDelay (default 5) seconds
+                // before each command and before a guest (0x10000f9e1, 0x10000ff5f).
+                if !ghost_running {
+                    ghost_running = true;
+                    ghost_post = true;
+                }
+                if ghost_post {
+                    ghost_post = false;
+                    ghost_pause_until = Some(
+                        now + machine::scaled_delay(
+                            settings.auto_delay.saturating_mul(1000),
+                            machine.warp,
+                        ),
+                    );
+                }
+                if ghost_pause_until.is_some_and(|t| now < t) {
+                    // still in the pause
+                } else {
+                    ghost_pause_until = None;
+                    if !ghost_active {
                         match planner.next() {
                             fakedos::ghost::Step::Command => {
                                 typer.start(&machine.reference.ghost_commands)
                             }
-                            fakedos::ghost::Step::Guest(g) => typer.guest(g),
+                            fakedos::ghost::Step::Guest(g) => {
+                                typer.guest(g);
+                                launching = Some(g);
+                            }
                         }
                         ghost_active = true;
                         next_ghost = now;
                     }
-                }
-                if ghost_active && now >= next_ghost {
-                    match typer.events.pop_front() {
-                        Some(fakedos::ghost::Keystroke::Char(c)) => input.push(c),
-                        Some(fakedos::ghost::Keystroke::Backspace) => {
-                            input.pop();
-                        }
-                        Some(fakedos::ghost::Keystroke::Wait(ms)) => {
-                            next_ghost = now + machine::scaled_delay(ms, machine.warp)
-                        }
-                        None => {
-                            machine.screen.write(&machine.prompt());
-                            machine.screen.writeln(&input);
-                            machine.ghost_command(&typer.command);
-                            input.clear();
-                            ghost_active = false;
-                            ghost_post = true;
-                            if matches!(
-                                machine.mode,
-                                Mode::Windows | Mode::Atari | Mode::Ql | Mode::C64 | Mode::Linux
-                            ) || machine
-                                .queue
-                                .iter()
-                                .any(|a| matches!(a, Action::SetActivity(_)))
-                            {
-                                // Guess: see the deadline note above.
-                                ghost_deadline = Some(now + Duration::from_secs(12));
+                    if ghost_active && now >= next_ghost {
+                        match typer.events.pop_front() {
+                            Some(fakedos::ghost::Keystroke::Char(c)) => input.push(c),
+                            Some(fakedos::ghost::Keystroke::Backspace) => {
+                                input.pop();
+                            }
+                            Some(fakedos::ghost::Keystroke::Wait(ms)) => {
+                                next_ghost = now + machine::scaled_delay(ms, machine.warp)
+                            }
+                            None => {
+                                machine.screen.write(&machine.prompt());
+                                machine.screen.writeln(&input);
+                                ghost_active = false;
+                                if let Some(g) = launching.take() {
+                                    guest_run = Some(director.launch(g));
+                                } else {
+                                    machine.ghost_command(&typer.command);
+                                    ghost_post = true;
+                                    if machine
+                                        .queue
+                                        .iter()
+                                        .any(|a| matches!(a, Action::SetActivity(_)))
+                                    {
+                                        // GUESS: see the activity note above.
+                                        activity_deadline = Some(now + Duration::from_secs(12));
+                                    }
+                                }
+                                input.clear();
                             }
                         }
                     }
