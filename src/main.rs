@@ -573,7 +573,11 @@ fn run() -> Result<(), String> {
         };
         match outcome {
             Some(Outcome::Click) => {
-                if let (true, Some(a)) = (machine.sound, &audio) {
+                // Windows checks its own switch first (playable 0x100097888).
+                let on = machine.sound
+                    && (!matches!(desktop, Desktop::Windows(_))
+                        || machine.playable(Effect::Win95Disk));
+                if let (true, Some(a)) = (on, &audio) {
                     a.click();
                 }
             }
